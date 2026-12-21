@@ -1,69 +1,72 @@
 # SECURITY.md — Security Implementation
 
-**Complements `PROJECT_SPEC.md` v3.4** (section 17) and `CONSTRAINTS.md`. Where that section says *what*, this document says *how*.
+**Complements `PROJECT_SPEC.md` v3.7, `CONSTRAINTS.md`, and `API_SPEC.md`.** Security-sensitive paths require both the general Reviewer and a Security review before merge.
 
 ---
 
-## 1. Authentication
+## 1. Authentication and authorization
 
-- **Password hashing:** Laravel's default (`bcrypt`, or `argon2id` if configured) — never a custom hashing scheme.
-- **OAuth (Socialite):** request the minimum scope needed (email, basic profile, avatar) — never request extended permissions "in case they're useful later."
-- **API tokens:** Sanctum, scoped per-device where relevant, revocable individually from the account's session list (not just a single global logout).
-- **2FA (admin only, `CONSTRAINTS.md`):** TOTP-based (e.g. `pragmarx/google2fa-laravel` or equivalent), secret stored encrypted (`users.two_factor_secret`, already marked encrypted in `DATA_MODEL.md`). Enforced at the `Middleware` layer for every `/admin/*` route — not just checked at login, checked on every request to that route group.
-
----
-
-## 2. Payment security
-
-This is the highest-stakes surface in the system — real money, three different external providers.
-
-- **Signature verification is mandatory before any other processing.** Each provider's SDK/documented method for verifying webhook authenticity runs first; a failed verification means the request is rejected and logged, never partially processed.
-- **Idempotency:** `payments.provider_transaction_id` unique constraint (already in `DATA_MODEL.md`) is the actual enforcement mechanism — the application code checks for existence, but the database constraint is the real backstop if two requests race.
-- **Exchange rate integrity (section 13 of `PROJECT_SPEC.md`):** `exchange_rate_used` is captured at the moment of charging and never recalculated retroactively — a payment's historical record must stay accurate even after the admin updates the rate for future transactions.
-- **Manual confirmations** (`bank_transfer`) require the authenticated admin's ID (`confirmed_by_admin_id`) — never a system-level or shared-credential confirmation.
-- **No payment amount ever originates from client-supplied input alone.** `amount_usd` for a project is derived from the signed contract's frozen snapshot, not re-read from a request body the browser could tamper with.
-- **The same verify-signature-first principle applies outside payments too** — specifically `POST /webhooks/documenso` (a signing event, not a money event, but the same rule: reject and log on a failed signature, never partially process).
+- **Password hashes:** use a vetted password-hashing implementation with Argon2id for new credentials. Continue verifying existing bcrypt hashes; upgrade them after a successful login without forcing a password reset.
+- **Browser session:** use a high-entropy opaque token in an HttpOnly, Secure-in-production, SameSite cookie. Store only a one-way token hash server-side, set an expiry, rotate on authentication, and invalidate on logout. Do not put session secrets in JavaScript storage or logs.
+- **CSRF:** issue a separate CSRF cookie for the same-origin browser flow and require its value in the `X-XSRF-TOKEN` header on state-changing requests. Compare against the session-bound value in constant time. Reject missing or mismatched tokens.
+- **CORS and origin:** allow only the configured frontend origin, with credentials enabled only for that explicit origin. Validate WebSocket origins and session ownership too.
+- **OAuth:** use a cryptographically random one-time state value, validate it at callback, request only needed scopes, and bind provider identity to the correct account. Never trust an avatar URL as an upload; fetch and validate its content before storing it.
+- **2FA:** use TOTP for administrators. Encrypt the stored secret at rest. Require an authenticated admin and verified second factor on every `/admin/*` business route; enrollment and verification routes are the only setup exceptions and still require the admin identity.
+- **Ownership:** enforce user ownership in database queries for quotes, projects, contracts, payments, maintenance subscriptions, exports, and account deletion. Never trust a browser-supplied user ID.
 
 ---
 
-## 3. API-level protection
+## 2. Payment and contract security
 
-- **Rate limiting** (Laravel's built-in throttle middleware, exact figures in `API_SPEC.md` §11): `POST /auth/login` at 5/minute per IP (brute-force protection), `POST /quotes/calculate` at 60/minute per IP+session (legitimate frequent use, still bounded against scripted abuse).
-- **CORS:** allow-list contains only the frontend's own domain(s) — no wildcard, no reflecting the request origin.
-- **Validation:** every write endpoint uses a dedicated `FormRequest` (per `ARCHITECTURE.md` section 5) — never inline validation in a controller, which is easy to accidentally skip on one branch of logic.
-- **Mass assignment:** every Eloquent model declares `$fillable` explicitly — never `$guarded = []`.
-
----
-
-## 4. File uploads (Spatie Media Library collections)
-
-- **Allow-list MIME types and max size per collection** — `cv` (PDF only), `avatar`/`payment_proof`/`blog_image`/`portfolio_image` (image types only, reasonable size caps).
-- **Never trust the client-supplied file extension** — validate actual file content/MIME server-side.
-- Files are served through the application (`GET /cv/download`, etc.), never a directly browsable public storage path that could expose the whole media directory structure.
+- Verify each payment or Documenso webhook's cryptographic signature before reading or changing business state. Reject and log invalid signatures without partial writes.
+- Enforce uniqueness of non-null `payments.provider_transaction_id` in PostgreSQL. Application checks must be paired with a transaction and the database constraint to handle concurrent deliveries.
+- Derive payment amounts from the signed contract's immutable `quote_snapshot`; never accept the amount as authoritative browser input.
+- Capture `exchange_rate_used` when a charge is created. A later admin rate change must not rewrite payment history.
+- Manual bank-transfer confirmation records the authenticated administrator's ID. It cannot be performed by a shared/system identity.
+- Use provider sandbox modes or mocks in development, staging, and CI. Never send real payments from automated tests.
 
 ---
 
-## 5. Data protection
+## 3. API and WebSocket protection
 
-- **`.env` never committed** (`CONSTRAINTS.md`) — enforced by `.gitignore` from the first commit in each subfolder, not something to verify manually before each push.
-- **Structural protections already provided by the stack** (stated explicitly, not just assumed): Eloquent's parameterized queries prevent SQL injection by default; React/JSX escapes output by default, preventing XSS — these are framework guarantees, not something each developer re-implements per query or per component.
-- **Soft-delete → retention window → anonymization** (`PROJECT_SPEC.md` section 16, `DATA_MODEL.md` `users.anonymized_at`) is the only account-deletion path — never an immediate hard delete, never indefinite full-PII retention either.
-- **Data export** (`GET /account/export`) returns only that authenticated user's own records — enforced at the query level (`where user_id = auth()->id()`), not by trusting a client-supplied user ID.
+- Rate limits match `API_SPEC.md`: login 5 attempts/minute/IP; quote calculation 30 requests/minute/IP+session. Return a controlled 429 response and avoid exposing login-account existence through materially different failure behavior.
+- Validate every request at the route boundary. Validate enum values, content type, field lengths, numeric ranges, URL schemes, and ownership. Unknown fields must not silently set privileged data.
+- Use SQLx bind parameters for all user-controlled values; never concatenate them into SQL. Use explicit transactions around multi-step auth, payment, contract, and webhook state changes.
+- Require role and 2FA checks on all admin routes, including newly added list/read endpoints. Public content routes expose only published/approved/visible records.
+- Authenticate WebSocket upgrades, validate `Origin`, bind conversation access to its owner/session, cap message size, and rate-limit connections and messages.
+- Return the standard API error envelope without stack traces, SQL details, hashes, or secret values. Trace request IDs, but redact cookies, CSRF headers, OAuth codes, webhook secrets, and payment data.
 
 ---
 
-## 6. Infrastructure
+## 4. Uploads and downloads
 
-- **HTTPS enforced everywhere**, no mixed content — HSTS header set once the domain and certificate are live.
-- **Dependabot** active on the repository (`CONSTRAINTS.md`) — automatic PRs for known vulnerabilities in both `composer.json` and `package.json` dependencies.
-- **Each support service (Umami, Listmonk, GlitchTip, Documenso) runs against its own isolated database** (`ARCHITECTURE.md` section 4) — a compromise or bug in any one of them has no path to the tables that hold client/financial data.
-- **Backups** (checklist item, `PROJECT_SPEC.md` section 26): automated, and — this is the part that's easy to skip — periodically test-restored, not just generated and trusted blindly.
+- Validate actual file content/MIME server-side, not the client filename or extension alone. Enforce documented size and type limits per collection (CV PDF; avatar, proof, blog, and portfolio images).
+- Generate storage keys server-side; normalize filenames; block path traversal and executable content. Store files only in the configured persistent media volume.
+- Serve downloads through authorized API routes or short-lived signed URLs. A client must not be able to read another user's proof, contract, or private file by guessing an ID.
+
+---
+
+## 5. Data protection and secrets
+
+- Never commit `.env` or real credentials. Use environment-provided secrets and variable names in example files only. Never echo secret-bearing environment values into terminal output, logs, screenshots, or tests.
+- Soft-delete accounts, retain PII for the configured 60-day default, then anonymize through a scheduled Rust job. Preserve required billing records and aggregate reporting while removing personal fields.
+- Account export contains only the authenticated user's own data. Restrict admin deleted-user views to the documented retention window.
+- Preserve existing PostgreSQL records, media references, and frozen contract snapshots through migration. Back up and restore into an isolated volume before major database upgrades; never test destructive migrations against current volumes.
+- Use least-privilege application database roles. Support services retain separate database instances and credentials.
+
+---
+
+## 6. Dependencies and infrastructure
+
+- Pin Rust, Node, and container dependency versions in the appropriate manifests/lockfiles. Dependabot must cover Cargo and npm; review updates and run regression tests before merging.
+- Keep production TLS at the configured edge/reverse proxy, redirect HTTP to HTTPS, and set secure cookie attributes in production.
+- Run API, worker, scheduler, and support services with the least privileges practical. Health checks must not reveal sensitive configuration.
+- Only free/open-source development services and free plans are permitted. Groq uses the free plan with no billing method or paid fallback; provider limits lead to human escalation.
 
 ---
 
 ## 7. If something goes wrong
 
-A short, practical checklist rather than a full incident-response plan (appropriate to this project's scale):
-1. Rotate the specific credential/key suspected of compromise immediately — don't wait to confirm the breach first.
-2. Check `payments` and `contracts` for the affected window for anything with `webhook_signature_verified = false` that shouldn't be there.
-3. Notify any affected client before they'd discover it themselves — consistent with the trust-first positioning the whole platform is built on.
+1. Rotate the specific credential or signing secret suspected of compromise. Do not paste it into chat or commit it.
+2. Review payment, contract, auth, and webhook audit records for the affected time window; confirm every processed payment webhook had a valid signature and unique provider transaction ID.
+3. Preserve relevant logs and backups, restrict the affected account/service, then notify affected clients if required by the incident.

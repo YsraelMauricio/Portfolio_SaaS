@@ -93,10 +93,10 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 
 | Method | Route | Notes |
 |---|---|---|
-| GET | `/blog/posts?locale=&pillar=` | Public — only `status: published`, joined with `blog_post_translations` for the requested locale |
-| GET | `/blog/posts/{slug}` | |
+| GET | `/blog/posts?locale=&pillar=` | Public — only `status: published`, joined with `blog_post_translations` for the requested locale; includes `featured_image_url` |
+| GET | `/blog/posts/{slug}` | Public published post; includes the requested translation, approved comments, and `featured_image_url` |
 | POST | `/blog/posts/{id}/comments` | 🔒 `status: pending` by default |
-| GET | `/admin/blog/posts?locale=&page=&per_page=` | 🔒👑 All posts, including drafts and soft-deleted posts; translations and author included; paginated |
+| GET | `/admin/blog/posts?locale=&page=&per_page=` | 🔒👑 All posts, including drafts and soft-deleted posts; translations, author, and `featured_image_url` included; paginated |
 | POST | `/admin/blog/posts` | 🔒👑 `{ slug, pillar, status: draft\|published, published_at?, translations: [{ locale, title, summary, content, meta_title?, meta_description? }] }`; optional `featured_image` multipart file |
 | GET | `/admin/blog/posts/{id}` | 🔒👑 Includes translations, author, and comments |
 | PATCH | `/admin/blog/posts/{id}` | 🔒👑 Partial update of the POST fields |
@@ -110,9 +110,9 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 
 | Method | Route | Notes |
 |---|---|---|
-| GET | `/portfolio?tag=&locale=` | Filters on `technologies` |
-| GET | `/portfolio/{slug}` | |
-| GET | `/admin/portfolio?locale=` | 🔒👑 All projects, including soft-deleted projects, with translations |
+| GET | `/portfolio?tag=&locale=` | Filters on `technologies`; includes the requested translation and `featured_image_url` |
+| GET | `/portfolio/{slug}` | Public project with requested translation and `featured_image_url` |
+| GET | `/admin/portfolio?locale=` | 🔒👑 All projects, including soft-deleted projects, with translations and `featured_image_url` |
 | POST | `/admin/portfolio` | 🔒👑 `{ slug, technologies?, demo_url?, repo_url?, is_this_platform?, sort_order, translations: [{ locale, title, description, key_result? }] }`; optional `featured_image` multipart file |
 | GET | `/admin/portfolio/{id}` | 🔒👑 Includes translations, including for soft-deleted projects |
 | PATCH | `/admin/portfolio/{id}` | 🔒👑 Partial update of the POST fields |
@@ -129,7 +129,8 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 
 | Method | Route | Notes |
 |---|---|---|
-| POST | `/chatbot/message` | `{ conversation_id?, message }` — creates a `chatbot_conversations` row if none exists (with `session_id` if anonymous), saves to `chatbot_messages`, streamed response (Reverb) |
+| POST | `/chatbot/message` | `{ conversation_id?, message }` — creates a `chatbot_conversations` row if none exists (with `session_id` if anonymous), saves the user message, and returns the conversation id used by the WebSocket stream |
+| GET (WebSocket upgrade) | `/ws/chatbot/{conversation_id}` | Authenticates the browser session or anonymous session, streams assistant response chunks, and persists the completed assistant message. This replaces Laravel Reverb while keeping the frontend streaming contract |
 | POST | `/chatbot/escalate` | `{ conversation_id, channel }` — `channel` = `whatsapp`\|`telegram`\|`email`. Calls the AI SDK to summarize, saves to `chatbot_conversations.escalation_summary` and `escalation_channel`, `status → escalated` → returns `{ link }`: a `wa.me` URL for WhatsApp, a `t.me/{username}` URL for Telegram, or a `mailto:` URL for email, each with the summary URL-encoded in. **Always**, regardless of `channel`, also fires an email notification to the admin (section 20 of `PROJECT_SPEC.md`) — the client's channel choice and the admin's alert are independent, one doesn't replace the other |
 
 ---
@@ -146,6 +147,7 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 | GET | `/cv` | Metadata: `{ file_name, updated_at, size_bytes }` — for the download card (section 23 of `PROJECT_SPEC.md`), no embedded viewer |
 | GET | `/cv/download` | Serves the binary from `media` |
 | POST | `/admin/cv` | 🔒👑 Replaces the active file |
+| GET | `/media/{id}` | Public only for the `blog_image` and `portfolio_image` collections; all other collections return 404 here. Payment proofs and signed contracts use their authorized endpoints and never expose a storage path. |
 
 ---
 
@@ -161,7 +163,7 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 
 ## 11. Cross-cutting rules (apply to every endpoint above)
 
-- **Rate limiting:** `POST /quotes/calculate` — 30 requests/minute per IP+session (legitimate frequent use during wizard interaction, still bounded); `POST /auth/login` — 5 attempts/minute per IP (brute-force protection, section 17). Exact figures, not impressions — implemented via Laravel's throttle middleware with these two named limiters.
+- **Rate limiting:** `POST /quotes/calculate` — 30 requests/minute per IP+session (legitimate frequent use during wizard interaction, still bounded); `POST /auth/login` — 5 attempts/minute per IP (brute-force protection, section 17). Exact figures, enforced by the Rust backend.
 - **CORS:** only the frontend's own domain is allow-listed.
 - **`is_test`:** every write endpoint under `/admin/*` that creates a `quote`, `project`, `payment`, or `contract` must accept an optional `is_test` flag in the body — defaults to `false`.
 - **Payment webhooks:** all three (`/webhooks/payments/*`) follow the same mandatory pattern: verify signature (if valid, save `payments.webhook_signature_verified = true`; if not, reject and stop) → check `provider_transaction_id` doesn't already exist → process → respond 200. Never the other way around.
