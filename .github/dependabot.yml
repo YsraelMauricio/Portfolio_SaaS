@@ -12,8 +12,8 @@ updates:
     assignees:
       - "YsraelMauricio"
 
-  - package-ecosystem: "composer"
-    directory: "/backend"
+  - package-ecosystem: "cargo"
+    directory: "/backend-rust"
     schedule:
       interval: "weekly"
       day: "monday"

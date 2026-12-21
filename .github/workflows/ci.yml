@@ -11,29 +11,71 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  backend:
-    name: Backend (Laravel)
+  backend-rust:
+    name: Backend (Rust)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.16-bookworm
+        env:
+          POSTGRES_USER: portfolio_saas
+          POSTGRES_PASSWORD: portfolio_saas
+          POSTGRES_DB: portfolio_saas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U portfolio_saas -d portfolio_saas"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://portfolio_saas:portfolio_saas@127.0.0.1:5432/portfolio_saas
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: portfolio_saas
+      DB_USERNAME: portfolio_saas
+      DB_PASSWORD: portfolio_saas
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
+      SESSION_COOKIE_SECURE: "false"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
-          php-version: '8.4'
-          tools: composer
+          components: clippy, rustfmt
 
-      - name: Install dependencies
-        run: cd backend && composer install --prefer-dist --no-interaction
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rust -> target
 
-      - name: Prepare environment
-        run: cd backend && cp .env.example .env && php artisan key:generate
+      - name: Check formatting
+        working-directory: backend-rust
+        run: cargo fmt --all -- --check
 
-      - name: Run linter (Pint)
-        run: cd backend && ./vendor/bin/pint --test
+      - name: Run Clippy
+        working-directory: backend-rust
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run tests
-        run: cd backend && php artisan test
+        working-directory: backend-rust
+        run: cargo test --locked --all-features
+
+      - name: Build release binary
+        working-directory: backend-rust
+        run: cargo build --release --locked --bin portfolio-saas
 
   frontend:
     name: Frontend (Next.js)
@@ -44,18 +86,57 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: '26.15.1'
+          cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: cd frontend && npm ci
+        working-directory: frontend
+        run: npm ci
 
       - name: Run linter
-        run: cd frontend && npm run lint
+        working-directory: frontend
+        run: npm run lint
 
       - name: Run type check
-        run: cd frontend && npx tsc --noEmit
+        working-directory: frontend
+        run: npx tsc --noEmit
 
       - name: Run build
-        run: cd frontend && npm run build
+        working-directory: frontend
+        run: npm run build
+
+  infrastructure:
+    name: Compose and container build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate development Compose
+        run: docker compose -f infra/docker-compose.yml config --quiet
+
+      - name: Validate staging Compose
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.staging.yml config --quiet
+
+      - name: Validate production Compose
+        env:
+          POSTGRES_PASSWORD: ci-only-not-secret
+          REDIS_PASSWORD: ci-only-not-secret
+          APP_URL: https://portfolio.example
+          SESSION_COOKIE_DOMAIN: portfolio.example
+          UMAMI_DB_PASSWORD: ci-only-not-secret
+          UMAMI_APP_SECRET: ci-only-not-secret
+          LISTMONK_DB_PASSWORD: ci-only-not-secret
+          LISTMONK_ADMIN_USER: ci-only
+          LISTMONK_ADMIN_PASSWORD: ci-only-not-secret
+          GLITCHTIP_DB_PASSWORD: ci-only-not-secret
+          GLITCHTIP_SECRET_KEY: ci-only-not-secret
+          GLITCHTIP_DOMAIN: https://portfolio.example/errors
+          DOCUMENSO_NEXTAUTH_SECRET: ci-only-not-secret
+          DOCUMENSO_ENCRYPTION_KEY: ci-only-not-secret
+          DOCUMENSO_ENCRYPTION_SECONDARY_KEY: ci-only-not-secret
+          DOCUMENSO_DB_PASSWORD: ci-only-not-secret
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.production.yml config --quiet
+
+      - name: Build Rust release image
+        run: docker build --file infra/Dockerfile.backend --tag portfolio-saas-backend:ci .

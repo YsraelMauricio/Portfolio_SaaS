@@ -1,0 +1,14 @@
+# Keep local credentials out of every Docker context.
+**/.env*
+
+# Reduce context size and avoid local generated artifacts.
+.git
+**/.git
+**/node_modules
+**/vendor
+**/target
+**/.next
+**/coverage
+**/dist
+**/build
+.DS_Store

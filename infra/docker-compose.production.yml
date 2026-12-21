@@ -1,0 +1,161 @@
+# Production deployment behind a host-managed free TLS terminator (Caddy/nginx
+# with Let's Encrypt, for example). This service exposes its port only on loopback.
+# Compose v2.24+ is required for !reset and !override.
+services:
+  postgres:
+    container_name: portfolio_production_postgres
+    ports: !reset []
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_production_data:/var/lib/postgresql/data
+
+  redis:
+    container_name: portfolio_production_redis
+    ports: !reset []
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes:
+      - redis_production_data:/data
+
+  backend:
+    container_name: portfolio_production_backend
+    image: ${BACKEND_IMAGE:-portfolio_backend:production}
+    ports: !reset []
+    environment:
+      APP_ENV: production
+      FRONTEND_URL: ${APP_URL:?set APP_URL to the public HTTPS URL}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      SESSION_COOKIE_SECURE: "true"
+      SESSION_COOKIE_DOMAIN: ${SESSION_COOKIE_DOMAIN:?set SESSION_COOKIE_DOMAIN}
+      RUST_LOG: ${RUST_LOG:-warn}
+    volumes:
+      - backend_production_storage:/var/lib/portfolio/media
+
+  queue-worker:
+    container_name: portfolio_production_queue_worker
+    image: ${BACKEND_IMAGE:-portfolio_backend:production}
+    environment:
+      APP_ENV: production
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      RUST_LOG: ${RUST_LOG:-warn}
+    volumes:
+      - backend_production_storage:/var/lib/portfolio/media
+
+  scheduler:
+    container_name: portfolio_production_scheduler
+    image: ${BACKEND_IMAGE:-portfolio_backend:production}
+    environment:
+      APP_ENV: production
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      RUST_LOG: ${RUST_LOG:-warn}
+
+  frontend:
+    container_name: portfolio_production_frontend
+    image: ${FRONTEND_IMAGE:-portfolio_frontend:production}
+    ports: !reset []
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: ${APP_URL:?set APP_URL to the public HTTPS URL}/api/v1
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${APP_URL:?set APP_URL to the public HTTPS URL}/api/v1
+      NEXT_PUBLIC_APP_URL: ${APP_URL:?set APP_URL to the public HTTPS URL}
+      SERVER_API_URL: http://backend:8000/api/v1
+
+  nginx:
+    container_name: portfolio_production_nginx
+    ports: !override ["127.0.0.1:${NGINX_UPSTREAM_PORT:-8088}:80"]
+    volumes:
+      - ./nginx:/etc/nginx/conf.d:ro,z
+      - backend_production_storage:/var/lib/portfolio/media:ro
+
+  umami:
+    container_name: portfolio_production_umami
+    image: ghcr.io/umami-software/umami:3.4.1
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD:?set UMAMI_DB_PASSWORD}@umami-db:5432/umami
+      APP_SECRET: ${UMAMI_APP_SECRET:?set UMAMI_APP_SECRET}
+  umami-db:
+    container_name: portfolio_production_umami_db
+    environment:
+      POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD:?set UMAMI_DB_PASSWORD}
+    volumes:
+      - umami_production_db_data:/var/lib/postgresql/data
+
+  listmonk:
+    container_name: portfolio_production_listmonk
+    image: listmonk/listmonk:v6.2.0
+    ports: !reset []
+    environment:
+      LISTMONK_db__password: ${LISTMONK_DB_PASSWORD:?set LISTMONK_DB_PASSWORD}
+      LISTMONK_ADMIN_USER: ${LISTMONK_ADMIN_USER:?set LISTMONK_ADMIN_USER}
+      LISTMONK_ADMIN_PASSWORD: ${LISTMONK_ADMIN_PASSWORD:?set LISTMONK_ADMIN_PASSWORD}
+  listmonk-db:
+    container_name: portfolio_production_listmonk_db
+    environment:
+      POSTGRES_PASSWORD: ${LISTMONK_DB_PASSWORD:?set LISTMONK_DB_PASSWORD}
+    volumes:
+      - listmonk_production_db_data:/var/lib/postgresql/data
+
+  glitchtip:
+    container_name: portfolio_production_glitchtip
+    image: glitchtip/glitchtip:6.2.6
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgres://glitchtip:${GLITCHTIP_DB_PASSWORD:?set GLITCHTIP_DB_PASSWORD}@glitchtip-db:5432/glitchtip
+      SECRET_KEY: ${GLITCHTIP_SECRET_KEY:?set GLITCHTIP_SECRET_KEY}
+      GLITCHTIP_DOMAIN: ${GLITCHTIP_DOMAIN:?set GLITCHTIP_DOMAIN}
+  glitchtip-db:
+    container_name: portfolio_production_glitchtip_db
+    environment:
+      POSTGRES_PASSWORD: ${GLITCHTIP_DB_PASSWORD:?set GLITCHTIP_DB_PASSWORD}
+    volumes:
+      - glitchtip_production_db_data:/var/lib/postgresql/data
+
+  documenso:
+    container_name: portfolio_production_documenso
+    image: documenso/documenso:v2.23.1
+    ports: !reset []
+    environment:
+      NEXTAUTH_SECRET: ${DOCUMENSO_NEXTAUTH_SECRET:?set DOCUMENSO_NEXTAUTH_SECRET}
+      NEXT_PRIVATE_ENCRYPTION_KEY: ${DOCUMENSO_ENCRYPTION_KEY:?set DOCUMENSO_ENCRYPTION_KEY}
+      NEXT_PRIVATE_ENCRYPTION_SECONDARY_KEY: ${DOCUMENSO_ENCRYPTION_SECONDARY_KEY:?set DOCUMENSO_ENCRYPTION_SECONDARY_KEY}
+      NEXT_PRIVATE_DATABASE_URL: postgresql://documenso:${DOCUMENSO_DB_PASSWORD:?set DOCUMENSO_DB_PASSWORD}@documenso-db:5432/documenso
+      NEXT_PRIVATE_DIRECT_DATABASE_URL: postgresql://documenso:${DOCUMENSO_DB_PASSWORD:?set DOCUMENSO_DB_PASSWORD}@documenso-db:5432/documenso
+  documenso-db:
+    container_name: portfolio_production_documenso_db
+    environment:
+      POSTGRES_PASSWORD: ${DOCUMENSO_DB_PASSWORD:?set DOCUMENSO_DB_PASSWORD}
+    volumes:
+      - documenso_production_db_data:/var/lib/postgresql/data
+
+  mailpit:
+    container_name: portfolio_production_mailpit
+    image: axllent/mailpit:v1.35.1
+    ports: !reset []
+    volumes:
+      - mailpit_production_data:/data
+
+volumes:
+  postgres_production_data:
+    driver: local
+  redis_production_data:
+    driver: local
+  backend_production_storage:
+    driver: local
+  umami_production_db_data:
+    driver: local
+  listmonk_production_db_data:
+    driver: local
+  glitchtip_production_db_data:
+    driver: local
+  documenso_production_db_data:
+    driver: local
+  mailpit_production_data:
+    driver: local
