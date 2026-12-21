@@ -31,6 +31,12 @@ This is deliberately its own phase, not something assumed to happen inline durin
 ### Phase 8 — Launch readiness
 SEO implementation (`PROJECT_SPEC.md` section 24), the full launch checklist (section 26), staging environment validation with seeded test data (`is_test` flag exercised end to end), and the quarterly feedback-loop reminder/alert confirmed working before the first real quarter can even complete.
 
+### Phase 9 — Rust backend migration, admin recovery & full regression
+
+This refactor replaces Laravel with Rust/Axum and SQLx while preserving the existing PostgreSQL data, media, `/api/v1` behavior, and all product workflows. The Laravel implementation remains available as a parity reference until the Rust service passes the contract, data-restore, security, browser, and staging gates. The phase also completes the previously unchecked Phase 4/5 product work and audits every public, client, and admin flow; see `TASKS.md` P9-1 through P9-15.
+
+The Orchestrator assigns one specialist per task and tracks one branch and verified commit per task. Frontend/design and infrastructure work can run alongside backend slices after the API contract is fixed. Reviewer approval is required for every PR; Security also reviews auth, payment, and webhook work. AI and development dependencies must remain zero-cost, with no paid billing fallback.
+
 ---
 
-**Deferred past this plan entirely** (per `PROJECT_SPEC.md` section 27): OpenCode multi-agent configuration specifics, final selection of any additional working documents beyond this set, chatbot backup providers, and loading real credentials — all explicitly reserved for the dedicated final pre-development session.
+**Deferred past this plan entirely** (per `PROJECT_SPEC.md` section 27): real credentials, which the author loads directly; OpenCode-specific configuration syntax is checked against current OpenCode docs before changing that configuration. Any chatbot backup provider must remain zero-cost and is not allowed to fall through to paid usage.
