@@ -1,3 +1,4 @@
+mod auth;
 mod errors;
 mod quotes;
 
@@ -69,9 +70,14 @@ pub fn build_router(state: AppState) -> Router {
         ]));
 
     Router::new()
+        .route("/sanctum/csrf-cookie", get(auth::csrf_cookie))
         .nest(
             "/api/v1",
             Router::new()
+                .route("/auth/register", axum::routing::post(auth::register))
+                .route("/auth/login", axum::routing::post(auth::login))
+                .route("/auth/logout", axum::routing::post(auth::logout))
+                .route("/auth/user", get(auth::user))
                 .route("/quotes/categories", get(quotes::categories))
                 .route("/quotes/product-types", get(quotes::product_types))
                 .route("/quotes/modifiers", get(quotes::modifiers))

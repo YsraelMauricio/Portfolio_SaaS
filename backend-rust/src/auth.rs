@@ -1,0 +1,629 @@
+use std::env;
+
+use argon2::{
+    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
+    password_hash::{SaltString, rand_core::OsRng},
+};
+use axum::{
+    Json,
+    extract::{State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use chrono::{Duration, NaiveDateTime, Utc};
+use redis::Script;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::{FromRow, Row};
+use subtle::ConstantTimeEq;
+
+use crate::{ApiError, AppState};
+
+const SESSION_COOKIE: &str = "portfolio_session";
+const CSRF_COOKIE: &str = "XSRF-TOKEN";
+const CSRF_HEADER: &str = "x-xsrf-token";
+const LARAVEL_USER_TYPE: &str = "App\\Models\\User";
+const LOGIN_LIMIT: i64 = 5;
+const LOGIN_WINDOW_SECONDS: i64 = 60;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegisterRequest {
+    name: String,
+    email: String,
+    password: String,
+    password_confirmation: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+#[derive(Debug, Serialize)]
+struct UserResponse {
+    id: i64,
+    name: String,
+    email: String,
+    preferred_locale: String,
+    two_factor_enabled: bool,
+    created_at: NaiveDateTime,
+    updated_at: NaiveDateTime,
+    roles: Vec<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct UserRow {
+    id: i64,
+    name: String,
+    email: String,
+    password: Option<String>,
+    preferred_locale: String,
+    two_factor_enabled: bool,
+    created_at: NaiveDateTime,
+    updated_at: NaiveDateTime,
+}
+
+#[derive(Debug, FromRow)]
+struct SessionRow {
+    user_id: i64,
+    csrf_hash: Vec<u8>,
+}
+
+pub(crate) async fn csrf_cookie(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let csrf_token = random_token()?;
+    if let Some(session_token) = cookie_value(&headers, SESSION_COOKIE)
+        && valid_token(&session_token)
+    {
+        sqlx::query(
+            "UPDATE browser_sessions SET csrf_hash = $1 WHERE token_hash = $2 AND expires_at > now()",
+        )
+        .bind(Sha256::digest(csrf_token.as_bytes()).to_vec())
+        .bind(hash_token(&session_token))
+        .execute(&state.db)
+        .await?;
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie_header(CSRF_COOKIE, &csrf_token, false, None)?,
+    );
+    Ok(response)
+}
+
+pub(crate) async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<RegisterRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    verify_pre_auth_csrf(&state, &headers).await?;
+    let Json(request) = request
+        .map_err(|_| ApiError::BadRequest("The registration request is invalid.".to_owned()))?;
+    let name = request.name.trim().to_owned();
+    let email = normalize_email(&request.email);
+    validate_registration(
+        &name,
+        &email,
+        &request.password,
+        &request.password_confirmation,
+    )?;
+    let email_taken: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE lower(email) = $1)")
+            .bind(&email)
+            .fetch_one(&state.db)
+            .await?;
+    if email_taken {
+        return Err(ApiError::Conflict(
+            "An account with this email already exists.".into(),
+        ));
+    }
+
+    let password = request.password;
+    let password_hash = hash_password(password).await?;
+    let mut tx = state.db.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO users (name, email, password, preferred_locale, two_factor_enabled) \
+         VALUES ($1, $2, $3, 'en', FALSE) RETURNING id",
+    )
+    .bind(&name)
+    .bind(&email)
+    .bind(&password_hash)
+    .fetch_one(&mut *tx)
+    .await;
+    let user_id: i64 = match inserted {
+        Ok(row) => row.get("id"),
+        Err(error) if is_unique_violation(&error) => {
+            return Err(ApiError::Conflict(
+                "An account with this email already exists.".into(),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    assign_client_role(&mut tx, user_id).await?;
+    let csrf_token = csrf_pair(&headers)?;
+    let session_token = create_session(&mut tx, user_id, &csrf_token, &headers).await?;
+    tx.commit().await?;
+
+    let user = user_response(&state, user_id).await?;
+    let response = (StatusCode::CREATED, Json(json!({"data": {"user": user}}))).into_response();
+    with_session_cookies(response, &session_token, &csrf_token)
+}
+
+pub(crate) async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<LoginRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    apply_login_rate_limit(&state, &headers).await?;
+    verify_pre_auth_csrf(&state, &headers).await?;
+    let Json(request) =
+        request.map_err(|_| ApiError::BadRequest("The login request is invalid.".to_owned()))?;
+    let email = normalize_email(&request.email);
+    if !valid_email(&email) || request.password.is_empty() || request.password.len() > 1024 {
+        return Err(ApiError::BadRequest("Invalid credentials".into()));
+    }
+
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT id, name, email, password, preferred_locale, two_factor_enabled, created_at, updated_at \
+         FROM users WHERE lower(email) = $1 AND deleted_at IS NULL",
+    )
+    .bind(&email)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
+        burn_password_verification(request.password).await?;
+        return Err(ApiError::BadRequest("Invalid credentials".into()));
+    };
+    let Some(existing_hash) = row.password.clone() else {
+        burn_password_verification(request.password).await?;
+        return Err(ApiError::BadRequest("Invalid credentials".into()));
+    };
+    let Some(upgrade_hash) = verify_password(request.password, existing_hash).await? else {
+        return Err(ApiError::BadRequest("Invalid credentials".into()));
+    };
+
+    let csrf_token = csrf_pair(&headers)?;
+    let mut tx = state.db.begin().await?;
+    if let Some(upgrade_hash) = upgrade_hash {
+        sqlx::query("UPDATE users SET password = $1, updated_at = now() WHERE id = $2")
+            .bind(upgrade_hash)
+            .bind(row.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let session_token = create_session(&mut tx, row.id, &csrf_token, &headers).await?;
+    tx.commit().await?;
+
+    let user = user_response(&state, row.id).await?;
+    with_session_cookies(
+        (StatusCode::OK, Json(json!({"data": {"user": user}}))).into_response(),
+        &session_token,
+        &csrf_token,
+    )
+}
+
+pub(crate) async fn user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let session = authenticated_session(&state, &headers).await?;
+    let user = user_response(&state, session.user_id).await?;
+    let mut response = Json(json!({"data": user})).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+pub(crate) async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let session = authenticated_session(&state, &headers).await?;
+    verify_session_csrf(&headers, &session)?;
+    let token = cookie_value(&headers, SESSION_COOKIE).ok_or(ApiError::Unauthorized)?;
+    sqlx::query("DELETE FROM browser_sessions WHERE token_hash = $1")
+        .bind(hash_token(&token))
+        .execute(&state.db)
+        .await?;
+    let mut response = Json(json!({"data": {"message": "Logged out"}})).into_response();
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie_header(SESSION_COOKIE, "", true, Some(0))?,
+    );
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie_header(CSRF_COOKIE, "", false, Some(0))?,
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn apply_login_rate_limit(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let mut connection = state.redis.clone().ok_or(ApiError::Unavailable(
+        "login rate limiter is not configured",
+    ))?;
+    let forwarded_for = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim);
+    let ip = forwarded_for
+        .or_else(|| {
+            headers
+                .get("x-real-ip")
+                .and_then(|value| value.to_str().ok())
+        })
+        .unwrap_or("unknown-ip");
+    let digest = Sha256::digest(ip.as_bytes());
+    let digest_hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let count: i64 = Script::new(
+        "local count = redis.call('INCR', KEYS[1]); \
+         if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; \
+         return count",
+    )
+    .key(format!("rate:auth:login:{digest_hex}"))
+    .arg(LOGIN_WINDOW_SECONDS)
+    .invoke_async(&mut connection)
+    .await
+    .map_err(|_| ApiError::Unavailable("login rate limiter is unavailable"))?;
+    if count > LOGIN_LIMIT {
+        return Err(ApiError::TooManyRequests);
+    }
+    Ok(())
+}
+
+async fn verify_pre_auth_csrf(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+    let token = csrf_pair(headers)?;
+    if let Some(session_token) = cookie_value(headers, SESSION_COOKIE)
+        && let Some(session) = lookup_session(state, &session_token).await?
+    {
+        verify_session_csrf_value(&session.csrf_hash, &token)?;
+    }
+    Ok(token)
+}
+
+fn csrf_pair(headers: &HeaderMap) -> Result<String, ApiError> {
+    let cookie = cookie_value(headers, CSRF_COOKIE).ok_or_else(csrf_error)?;
+    let header = headers
+        .get(CSRF_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(csrf_error)?;
+    if cookie.len() != 64
+        || header.len() != 64
+        || cookie.as_bytes().ct_eq(header.as_bytes()).unwrap_u8() != 1
+    {
+        return Err(csrf_error());
+    }
+    Ok(cookie)
+}
+
+async fn authenticated_session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<SessionRow, ApiError> {
+    let token = cookie_value(headers, SESSION_COOKIE).ok_or(ApiError::Unauthorized)?;
+    let session = lookup_session(state, &token)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    sqlx::query("UPDATE browser_sessions SET last_used_at = now() WHERE token_hash = $1")
+        .bind(hash_token(&token))
+        .execute(&state.db)
+        .await?;
+    Ok(session)
+}
+
+async fn lookup_session(state: &AppState, token: &str) -> Result<Option<SessionRow>, ApiError> {
+    if !valid_token(token) {
+        return Ok(None);
+    }
+    sqlx::query_as::<_, SessionRow>(
+        "SELECT s.user_id, s.csrf_hash FROM browser_sessions s \
+         JOIN users u ON u.id = s.user_id \
+         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.deleted_at IS NULL",
+    )
+    .bind(hash_token(token))
+    .fetch_optional(&state.db)
+    .await
+    .map_err(ApiError::from)
+}
+
+fn verify_session_csrf(headers: &HeaderMap, session: &SessionRow) -> Result<(), ApiError> {
+    let token = csrf_pair(headers)?;
+    verify_session_csrf_value(&session.csrf_hash, &token)
+}
+
+fn verify_session_csrf_value(stored_hash: &[u8], csrf_token: &str) -> Result<(), ApiError> {
+    let candidate_hash = Sha256::digest(csrf_token.as_bytes());
+    if stored_hash.len() != candidate_hash.len()
+        || stored_hash.ct_eq(candidate_hash.as_slice()).unwrap_u8() != 1
+    {
+        return Err(csrf_error());
+    }
+    Ok(())
+}
+
+async fn create_session(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+    csrf_token: &str,
+    headers: &HeaderMap,
+) -> Result<String, ApiError> {
+    if let Some(previous) = cookie_value(headers, SESSION_COOKIE)
+        && valid_token(&previous)
+    {
+        sqlx::query("DELETE FROM browser_sessions WHERE token_hash = $1")
+            .bind(hash_token(&previous))
+            .execute(&mut **tx)
+            .await?;
+    }
+    let session_token = random_token()?;
+    let session_lifetime_minutes = env::var("SESSION_LIFETIME_MINUTES")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| (5..=43_200).contains(value))
+        .unwrap_or(120);
+    let expires_at = Utc::now().naive_utc() + Duration::minutes(session_lifetime_minutes);
+    sqlx::query(
+        "INSERT INTO browser_sessions (token_hash, csrf_hash, user_id, expires_at) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(hash_token(&session_token))
+    .bind(Sha256::digest(csrf_token.as_bytes()).to_vec())
+    .bind(user_id)
+    .bind(expires_at)
+    .execute(&mut **tx)
+    .await?;
+    Ok(session_token)
+}
+
+async fn assign_client_role(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id) \
+         SELECT id, $1, $2 FROM roles WHERE name = 'client' AND guard_name = 'web' \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(LARAVEL_USER_TYPE)
+    .bind(user_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn user_response(state: &AppState, user_id: i64) -> Result<UserResponse, ApiError> {
+    let row = sqlx::query_as::<_, UserRow>(
+        "SELECT id, name, email, password, preferred_locale, two_factor_enabled, created_at, updated_at \
+         FROM users WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    let roles = sqlx::query_scalar::<_, String>(
+        "SELECT r.name FROM model_has_roles mr JOIN roles r ON r.id = mr.role_id \
+         WHERE mr.model_type = $1 AND mr.model_id = $2 ORDER BY r.name",
+    )
+    .bind(LARAVEL_USER_TYPE)
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(UserResponse {
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        preferred_locale: row.preferred_locale,
+        two_factor_enabled: row.two_factor_enabled,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        roles,
+    })
+}
+
+fn validate_registration(
+    name: &str,
+    email: &str,
+    password: &str,
+    confirmation: &str,
+) -> Result<(), ApiError> {
+    if name.is_empty() || name.chars().count() > 255 {
+        return Err(ApiError::BadRequest(
+            "The name field is required and may not exceed 255 characters.".into(),
+        ));
+    }
+    if !valid_email(email) || email.len() > 255 {
+        return Err(ApiError::BadRequest("The email address is invalid.".into()));
+    }
+    if password.chars().count() < 8 || password.len() > 1024 {
+        return Err(ApiError::BadRequest(
+            "The password must be at least 8 characters.".into(),
+        ));
+    }
+    if password != confirmation {
+        return Err(ApiError::BadRequest(
+            "The password confirmation does not match.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn valid_email(email: &str) -> bool {
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && domain.contains('.')
+        && !email.chars().any(char::is_whitespace)
+}
+
+fn normalize_email(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn random_token() -> Result<String, ApiError> {
+    let mut token = [0_u8; 32];
+    getrandom::fill(&mut token)
+        .map_err(|_| ApiError::Unavailable("secure randomness is unavailable"))?;
+    Ok(token.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn hash_token(token: &str) -> Vec<u8> {
+    Sha256::digest(token.as_bytes()).to_vec()
+}
+
+fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|cookie| {
+            let (cookie_name, value) = cookie.trim().split_once('=')?;
+            (cookie_name == name).then(|| value.to_owned())
+        })
+}
+
+fn cookie_header(
+    name: &str,
+    value: &str,
+    http_only: bool,
+    max_age: Option<i64>,
+) -> Result<HeaderValue, ApiError> {
+    let mut cookie = format!("{name}={value}; Path=/; SameSite=Lax");
+    if http_only {
+        cookie.push_str("; HttpOnly");
+    }
+    if env::var("APP_ENV").is_ok_and(|value| value.eq_ignore_ascii_case("production")) {
+        cookie.push_str("; Secure");
+    }
+    if let Some(seconds) = max_age {
+        cookie.push_str(&format!("; Max-Age={seconds}"));
+    }
+    HeaderValue::from_str(&cookie).map_err(|_| ApiError::Internal)
+}
+
+fn with_session_cookies(
+    mut response: Response,
+    session_token: &str,
+    csrf_token: &str,
+) -> Result<Response, ApiError> {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let lifetime_seconds = env::var("SESSION_LIFETIME_MINUTES")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| (5..=43_200).contains(value))
+        .unwrap_or(120)
+        * 60;
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie_header(SESSION_COOKIE, session_token, true, Some(lifetime_seconds))?,
+    );
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie_header(CSRF_COOKIE, csrf_token, false, Some(lifetime_seconds))?,
+    );
+    Ok(response)
+}
+
+fn csrf_error() -> ApiError {
+    ApiError::Forbidden("CSRF token mismatch.".into())
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|database| database.code())
+        .is_some_and(|code| code == "23505")
+}
+
+async fn hash_password(password: String) -> Result<String, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+            .map_err(|_| ApiError::Internal)
+    })
+    .await
+    .map_err(|_| ApiError::Internal)?
+}
+
+async fn verify_password(
+    password: String,
+    existing_hash: String,
+) -> Result<Option<Option<String>>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        if existing_hash.starts_with("$argon2") {
+            let parsed = PasswordHash::new(&existing_hash).ok()?;
+            if Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok()
+            {
+                Some(None)
+            } else {
+                None
+            }
+        } else if existing_hash.starts_with("$2")
+            && bcrypt::verify(&password, &existing_hash).unwrap_or(false)
+        {
+            let salt = SaltString::generate(&mut OsRng);
+            let upgraded = Argon2::default()
+                .hash_password(password.as_bytes(), &salt)
+                .ok()?
+                .to_string();
+            Some(Some(upgraded))
+        } else {
+            None
+        }
+    })
+    .await
+    .map_err(|_| ApiError::Internal)
+}
+
+async fn burn_password_verification(password: String) -> Result<(), ApiError> {
+    let _ = hash_password(password).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_email, valid_email, valid_token};
+
+    #[test]
+    fn validates_and_normalizes_auth_inputs() {
+        assert_eq!(normalize_email("  User@Example.com "), "user@example.com");
+        assert!(valid_email("user@example.com"));
+        assert!(!valid_email("user@localhost"));
+        assert!(!valid_email("two words@example.com"));
+    }
+
+    #[test]
+    fn session_token_shape_is_fixed_and_hex_only() {
+        assert!(valid_token(&"ab".repeat(32)));
+        assert!(!valid_token(&"ab".repeat(31)));
+        assert!(!valid_token(&format!("{}g", "a".repeat(63))));
+    }
+}
