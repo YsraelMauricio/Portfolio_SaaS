@@ -1,10 +1,12 @@
 # PROJECT_SPEC.md — Especificación Maestra del Proyecto
 
-**Autor:** Ysrael Mauricio Lopez Rossel · **Versión:** 3.6 · **Estado:** Para revisión
+**Autor:** Ysrael Mauricio Lopez Rossel · **Versión:** 3.7 · **Estado:** Para revisión
 
 > **Nota para agentes de IA que lean este documento:** este es el documento de más alto nivel del proyecto — la fuente de verdad sobre *qué* se construye y *por qué*. El *cómo* exacto vive en los documentos complementarios generados después de este: `README.md`, `ARCHITECTURE.md`, `DATA_MODEL.md`, `API_SPEC.md`, `STYLEGUIDE.md`, `AGENTS.md`, `PLAN.md`, `TASKS.md`, `DECISIONS.md`, `CONSTRAINTS.md`, `TESTS.md`, `SECURITY.md`. Si una instrucción entra en conflicto con este documento, este documento tiene prioridad. No infieras patrones no escritos — si algo no está explícito aquí, pregunta.
 
 **Historial de versión:** v1.0 cubría el sistema base. v2.0 sumó enlaces de perfil, tecnología de escritorio por SO, asincronía de frontend, fotos de perfil, ambientes/datos de prueba, contratos y firma electrónica, cancelación/reembolso, portabilidad de datos, tiempos de entrega. v3.0 sumó: handoff de chatbot a WhatsApp con resumen, planes de mantenimiento, categoría de mantenimiento a la carta en el cotizador, opción de sitio WordPress económico, lazo de retroalimentación para recalibrar el cotizador, sección de seguridad dedicada, aclaración sobre aviso de cookies, y entorno de desarrollo confirmado. **v3.1** es una corrección de consistencia, sin decisiones de producto nuevas: todos los nombres de tabla/campo/ruta de API mencionados en este documento pasan a inglés, para alinearse con `DATA_MODEL.md` y `API_SPEC.md` (que ya usan inglés) y con las convenciones del propio ecosistema Laravel/Next.js. Las URLs que ve el visitante del sitio siguen localizadas vía `next-intl` — esto no cambia. **v3.2** suma: quinta categoría del cotizador — Soporte Técnico (solo Bolivia) con mantenimiento general de equipo e instalación de software con licencia del cliente; sección de SEO formalizada (antes solo conversada, nunca escrita); y el mecanismo de escalamiento del chatbot corregido para cubrir WhatsApp, Telegram y correo con notificación paralela al admin. **v3.3** resuelve dos vacíos reales encontrados al revisar a fondo: el lazo de retroalimentación ahora excluye automáticamente proyectos con cambio de alcance (`scope_changed`) antes de llegar a revisión humana, y se activa desde el lanzamiento (no como parte diferida de moneda) la conversión USD→BOB necesaria para que el QR boliviano pueda cobrar, con tasa editable por el admin y sobreescribible por transacción. **v3.4** cierra un vacío que solo salió a la luz al preguntarlo directamente: hasta ahora el admin solo podía editar el precio de un modificador ya existente — crear una categoría, tipo de producto o grupo de extras completamente nuevo no tenía endpoint propio y hubiera requerido código. Ahora las cuatro piezas del cotizador (categorías, tipos de producto, grupos de extras, extras) tienen gestión completa desde el admin, sin tocar código para expandir la oferta de servicios en el futuro. **v3.5** es una auditoría completa de estados: cada `enum` de `DATA_MODEL.md` se verificó contra si existía un camino real en `API_SPEC.md` para alcanzarlo. Se encontraron y corrigieron siete casos donde no lo había — un estado `cancelled` en contratos sin endpoint, pagos que solo registraban éxito y nunca rechazo, suscripciones de mantenimiento sin forma de pausarse, proyectos sin estado terminal de cancelación, `scope_changed` sin ningún endpoint que lo pudiera marcar, la generación de contrato para "proyecto a medida" sin explicar de dónde salen los datos cuando no hay cotización de origen, y el PDF del contrato guardado fuera del mismo sistema de archivos que todo lo demás. También se hizo explícito el orden de dependencia de migraciones entre `projects`/`contracts`/`payments` en `TASKS.md`, dado que ese orden importa para las llaves foráneas y antes quedaba implícito. **v3.6**, pensada específicamente para agentes gratuitos/menos capaces que se comunican entre sí (ej. DeepSeek vía OpenCode): "SES" se expande la primera vez que aparece (colisiona con Amazon SES); la ventana de retención de cuentas pasa de rango ("30-90 días") a un valor único y exacto en `settings` (60 por defecto, ajustable, pero uno solo a la vez — nunca un rango que cada agente interprete distinto); "cotizador" queda explícitamente enlazado a la tabla `quotes` en una sola frase, en vez de inferirse del contexto; la forma exacta de `quote_snapshot` queda definida como estructura fija, para que el camino automático (desde una cotización real) y el manual (proyecto a medida) produzcan siempre el mismo formato; y los límites de tasa pasan de "generoso"/"estricto" a cifras exactas (60/min y 5/min respectivamente).
+
+**v3.7** reemplaza Laravel por Rust/Axum y SQLx en el backend propio, mantiene el contrato `/api/v1`, los datos PostgreSQL y las funciones del producto, y exige restauración probada antes de actualizar la versión mayor de PostgreSQL. El alcance incluye completar las funciones pendientes de cliente/admin y una regresión de flujos públicos, cliente y administración. El chatbot queda limitado a proveedores gratuitos, sin fallback con cobro. La interfaz conserva Inglés como idioma principal y Español como secundario.
 
 ---
 
@@ -19,7 +21,7 @@ Objetivo doble: (a) generar ingresos reales vendiendo servicios de desarrollo, y
 ## 2. Filosofía y restricciones no negociables
 
 1. **Cero SaaS de pago durante el desarrollo.** Pagos previstos solo al desplegar (hosting) y comisiones normales de pasarelas de pago.
-2. **"Laravel primero" rige la arquitectura de la plataforma propia — no las tecnologías que se ofrecen como servicio a un cliente** (ej. WordPress es una opción de servicio legítima, sección 9, sin contradecir este principio).
+2. **Rust/Axum rige el backend de la plataforma propia — no las tecnologías que se ofrecen como servicio a un cliente** (ej. WordPress es una opción de servicio legítima, sección 9, sin contradecir este principio).
 3. **API-first, desacoplado**, incluso en monorepo.
 4. **Diseño completo ahora, desarrollo por fases.**
 5. **Todo lo posible, self-hosted y open-source.**
@@ -33,14 +35,14 @@ Objetivo doble: (a) generar ingresos reales vendiendo servicios de desarrollo, y
 
 | Capa | Tecnología | Notas |
 |---|---|---|
-| Frontend | **Next.js 16** (App Router, Turbopack) + **React 19** | |
+| Frontend | **Next.js 16** (App Router, Turbopack) + **React 19** | Node.js 26.15.1 LTS, pinned in `.nvmrc` |
 | Estilos | **Tailwind CSS 4.3** | OKLCH, container queries |
-| Backend | **Laravel 13** (PHP 8.3+) | AI SDK nativo multi-proveedor |
-| Base de datos | **PostgreSQL** | Búsqueda de texto completo |
+| Backend | **Rust 1.100.1 + Axum 0.8.9 + SQLx 0.9.1** | Versiones estables fijadas en `Cargo.lock` |
+| Base de datos | **PostgreSQL 19 objetivo** | Restaurar backup y probar migración antes del cambio mayor desde el volumen actual |
 | Cache / Colas | **Redis** | |
-| Tiempo real | **Laravel Reverb** | |
-| Roles y permisos | **Spatie Laravel-Permission** | |
-| Archivos y medios | **Spatie Media Library** | |
+| Tiempo real | **WebSockets de Rust/Axum** | Protocolo documentado en `API_SPEC.md` |
+| Roles y permisos | **RBAC del backend Rust** | Se conservan roles y permisos existentes |
+| Archivos y medios | **Almacenamiento local persistente** | Referencias y archivos sobreviven al corte |
 | Internacionalización | **next-intl** | |
 | Analítica | **Umami** (self-hosted, sin cookies) | |
 | Newsletter | **Listmonk** (self-hosted) | |
@@ -49,7 +51,7 @@ Objetivo doble: (a) generar ingresos reales vendiendo servicios de desarrollo, y
 | Firma electrónica | **Documenso** (self-hosted) | Nivel SES (Simple Electronic Signature — no confundir con Amazon SES) bajo eIDAS |
 | Correo (desarrollo) | **Mailpit** | |
 | Contenedores | **Docker Compose** | ~10 servicios — ver nota de entorno en sección 25 |
-| IA / Chatbot | **Groq** (principal) | Respaldo en fase final |
+| IA / Chatbot | **Groq Free** | Sin método de pago ni fallback a plan/proveedor de pago; escalar a humano al alcanzar límites |
 | Moneda futura | **fawazahmed0/currency-api** | Integración diferida |
 | Dependencias | **Dependabot** (GitHub, gratis) | Escaneo automático de vulnerabilidades |
 
@@ -62,7 +64,7 @@ Objetivo doble: (a) generar ingresos reales vendiendo servicios de desarrollo, y
 **Monorepo:**
 ```
 /
-├── frontend/ ├── backend/ ├── infra/ ├── .github/workflows/
+├── frontend/ ├── backend-rust/ ├── infra/ ├── .github/workflows/
 ├── docs/ (toda la documentación — sí se sube a GitHub)
 ├── AGENTS.md └── README.md
 ```
@@ -71,10 +73,10 @@ Objetivo doble: (a) generar ingresos reales vendiendo servicios de desarrollo, y
 
 **Ambientes explícitos:** desarrollo/local (Docker Compose), staging (réplica de producción), producción.
 
-**Datos de prueba:** desarrollo/staging vía Seeders/Factories de Laravel (`php artisan migrate:fresh --seed`, nunca borrado manual). Pruebas finales en producción real vía campo `is_test` en `quotes`/`projects`/`contracts`/`payments` — el dashboard de BI filtra `is_test = false` por defecto.
+**Datos de prueba:** desarrollo/staging vía migraciones y datos semilla versionados para Rust. No borrar volúmenes existentes. Pruebas finales en producción real vía campo `is_test` en `quotes`/`projects`/`contracts`/`payments` — el dashboard de BI filtra `is_test = false` por defecto.
 
 **Asincronía — dos capas:**
-- *Backend (Laravel Queue + Redis):* correo, respuestas del chatbot (streaming vía Reverb), anonimización de cuentas, precómputo de métricas, PDF de cotizaciones/contratos, actualización de tipo de cambio (futuro).
+- *Backend Rust + Redis:* correo, trabajos de chatbot, anonimización de cuentas, precómputo de métricas, PDF de cotizaciones/contratos, y actualización del tipo de cambio si se habilita.
 - *Frontend (Next.js):* React Server Components + streaming, Suspense/skeletons (crítico en el cotizador), fetching de cliente para piezas interactivas, actualizaciones optimistas.
 
 **Idempotencia de pagos:** verificación de ID de transacción único antes de procesar cualquier webhook — evita procesar el mismo pago dos veces.
@@ -115,7 +117,7 @@ Inglés principal, español secundario, en todo el sitio desde el lanzamiento (`
 
 ## 8. Roles, estados y perfiles
 
-**3 roles** (Spatie Permission): **Visitante** (precios de referencia, cotizador anónimo en tiempo real) · **Cliente registrado** (guardar/comparar cotizaciones, comentar blog, ver progreso, exportar sus datos) · **Admin** (control total, incl. cuentas eliminadas dentro de ventana de retención).
+**3 roles** (RBAC conservado en PostgreSQL): **Visitante** (precios de referencia, cotizador anónimo en tiempo real) · **Cliente registrado** (guardar/comparar cotizaciones, comentar blog, ver progreso, exportar sus datos) · **Admin** (control total, incl. cuentas eliminadas dentro de ventana de retención).
 
 **Estado de proyecto:** por proyecto individual, no por cliente — pipeline `Enviada → En revisión → Aprobada → En desarrollo → Entregada`, con hitos intermedios opcionales para proyectos grandes.
 
@@ -254,7 +256,7 @@ Mensaje de valor sobre tarifas basadas en Bolivia vía badge, nunca pop-up (sin 
 
 ## 14. Chatbot / IA
 
-Rol mixto: comercial + soporte/FAQ + demostración de expertise en IA. Proveedor principal **Groq**; respaldo en fase final. Orquestación probable vía AI SDK de Laravel 13 (tool-calling, vector store para RAG sobre contenido propio).
+Rol mixto: comercial + soporte/FAQ + demostración de expertise en IA. Proveedor **Groq Free**; no se autoriza un respaldo que genere cobros. La respuesta fluye por WebSocket de Rust; si el proveedor limita o rechaza el uso, la interfaz ofrece escalamiento humano. La orquestación y persistencia se implementan en Rust.
 
 **Escalamiento a humano:** botón explícito "Hablar con Ysrael", siempre visible en el widget de chat (mecanismo principal y confiable) — el bot puede sugerirlo proactivamente si detecta la misma pregunta repetida 2-3 veces (capa opcional, no el mecanismo base; detección de frustración por sentimiento es poco confiable como base).
 
@@ -268,7 +270,7 @@ Al activarse, el cliente elige (o usa su preferencia ya declarada) el canal: **W
 
 ## 15. Blog y contenido
 
-Panel de administración propio en Laravel. Cuatro pilares: casos de estudio (OdontoTeam, AIIS, esta plataforma) · contenido educativo para no-técnicos · IA aplicada · tutoriales técnicos. Comentarios solo para usuarios registrados. Bilingüe desde el lanzamiento.
+Panel de administración propio servido por Rust/Axum. Cuatro pilares: casos de estudio (OdontoTeam, AIIS, esta plataforma) · contenido educativo para no-técnicos · IA aplicada · tutoriales técnicos. Comentarios solo para usuarios registrados. Bilingüe desde el lanzamiento.
 
 ---
 
@@ -276,11 +278,11 @@ Panel de administración propio en Laravel. Cuatro pilares: casos de estudio (Od
 
 **Páginas legales:** Privacidad, Términos y Condiciones (incl. cancelación/reembolso), Cookies, Aviso Legal — redacción propia, revisión de abogado boliviano recomendada antes de ingresos significativos.
 
-**Aviso de cookies:** dado que Umami es sin cookies por diseño y no hay redes publicitarias ni píxeles de terceros, el sitio probablemente **no necesita** el banner intrusivo tipo "acepta todas las cookies" — las cookies estrictamente necesarias (sesión de Laravel) están generalmente exentas del requisito de consentimiento. En su lugar: un aviso pequeño y no bloqueante en el footer (divulgación, no una puerta de consentimiento). Confirmar redacción exacta con el abogado que revise Términos.
+**Aviso de cookies:** dado que Umami es sin cookies por diseño y no hay redes publicitarias ni píxeles de terceros, el sitio probablemente **no necesita** el banner intrusivo tipo "acepta todas las cookies" — las cookies estrictamente necesarias de sesión están generalmente exentas del requisito de consentimiento. En su lugar: un aviso pequeño y no bloqueante en el footer (divulgación, no una puerta de consentimiento). Confirmar redacción exacta con el abogado que revise Términos.
 
 **NIT:** no disponible actualmente; ley boliviana exige inscripción en el SIN para servicios habituales, el Régimen Simplificado no cubre desarrollo de software. Proyecto de ley SIETE-RG (marzo 2026) aún no vigente. Recomendación: consultar contador antes del lanzamiento. Sistema opera en **modo "recibo"** hoy; **modo "factura"** como configuración lista para cuando el NIT esté disponible.
 
-**Eliminación de cuentas:** soft-delete, retención de **60 días por defecto** (valor exacto en `settings`, ajustable por el admin entre 30 y 90 — pero un solo número vive en el sistema en cualquier momento dado, nunca un rango que cada agente interprete distinto), luego anonimización (Laravel Observer) conservando solo agregados; registros de facturación con retención propia. Encuesta de salida opcional, no bloqueante.
+**Eliminación de cuentas:** soft-delete, retención de **60 días por defecto** (valor exacto en `settings`, ajustable por el admin entre 30 y 90 — pero un solo número vive en el sistema en cualquier momento dado, nunca un rango que cada agente interprete distinto), luego anonimización mediante trabajo Rust programado, conservando solo agregados; registros de facturación con retención propia. Encuesta de salida opcional, no bloqueante.
 
 **Portabilidad de datos:** cliente registrado puede exportar sus propios datos (cotizaciones, proyectos, contratos) desde su dashboard.
 
@@ -294,8 +296,8 @@ Sección dedicada — no solo mencionada de paso, dado el volumen de dinero y da
 - **2FA obligatorio para la(s) cuenta(s) admin** — el resto de roles no lo necesita, pero la cuenta con acceso a finanzas, datos de clientes y contratos sí.
 - **Rate limiting en intentos de login**, no solo en el cotizador — protección contra fuerza bruta.
 - **Dependabot activo en GitHub** — escaneo automático de vulnerabilidades conocidas en dependencias.
-- **Protección estructural por stack:** Eloquent (Laravel) contra inyección SQL, JSX (React) contra XSS — mitigado por el framework, no solo por disciplina manual.
-- **RBAC vía Spatie Permission** (sección 8), extensible sin reescritura.
+- **Protección estructural por stack:** consultas SQL parametrizadas con SQLx contra inyección SQL, JSX (React) contra XSS — mitigado por el framework, no solo por disciplina manual.
+- **RBAC del backend Rust** (sección 8), extensible sin reescritura.
 - **Turnstile** en formularios públicos y cotizador (sección 4).
 - **Credenciales nunca en el repositorio** — `.env.example` con nombres de variable, `.env` real en `.gitignore` desde el primer commit.
 - **HTTPS forzado en todo el sitio**, sin contenido mixto.
@@ -316,7 +318,7 @@ Crecimiento de clientes · ventas por período vs. anterior · embudo de convers
 
 ## 19. Autenticación
 
-Email + contraseña, más Google/GitHub/Facebook (Laravel Socialite, gratuitos para autenticación estándar).
+Email + contraseña, más Google/GitHub/Facebook OAuth con proveedores gratuitos para autenticación estándar.
 
 ## 20. Notificaciones
 
@@ -338,7 +340,7 @@ Nombre personal del autor, no marca de empresa — sin tematización de terceros
 
 **Foto personal:** recorte sin fondo (GrabCut), desvanecido hacia el mesh gradient, sin marco rectangular tradicional, leve tinte de paleta.
 
-**CV descargable:** subido/reemplazable desde el admin (Spatie Media Library). Sin visor de PDF embebido (rompe la estética); tarjeta de descarga con ícono, nombre, fecha de actualización, tamaño, botón. Curación de contenido del CV: fuera de alcance de este documento.
+**CV descargable:** subido/reemplazable desde el admin con almacenamiento persistente y validado. Sin visor de PDF embebido (rompe la estética); tarjeta de descarga con ícono, nombre, fecha de actualización, tamaño, botón. Curación de contenido del CV: fuera de alcance de este documento.
 
 ---
 

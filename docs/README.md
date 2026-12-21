@@ -6,21 +6,19 @@ A full-stack platform combining a technical portfolio, blog, and an interactive 
 
 ## Stack
 
-Next.js 16 (frontend) · Laravel 13 (backend) · PostgreSQL · Redis · Docker Compose. Full list and rationale in `docs/PROJECT_SPEC.md` §3.
+Next.js 16 / React 19 (frontend) · Rust 1.100.1 + Axum 0.8.9 + SQLx 0.9.1 (backend) · PostgreSQL · Redis · Docker Compose. Node 26.15.1 is pinned as the current secure Active LTS. PostgreSQL 19 is the target major, but the existing PostgreSQL 16 data volume stays on its current major until a backup/restore upgrade has passed. See `docs/ARCHITECTURE.md` and `docs/PROJECT_SPEC.md` for details.
 
 ## Getting started
 
 ```bash
 git clone git@github.com:YsraelMauricio/Portfolio_SaaS.git && cd Portfolio_SaaS
-cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env.local
-docker compose -f infra/docker-compose.yml up -d
-docker compose exec backend php artisan migrate --seed
+docker compose -f infra/docker-compose.yml up -d --build
 ```
 
 Frontend: `http://localhost:3000` · Backend API: `http://localhost:8000/api/v1` · Mailpit UI: `http://localhost:8025`.
 
-See `docs/ARCHITECTURE.md` §2 before adding or reorganizing folders — the structure shown there is additive on top of each framework's own scaffolding, not a replacement for it.
+Run `nvm use` in the repository to select the Node version in `.nvmrc`. Keep real secrets out of committed files; use the operator's local environment when a value is needed.
 
 ## Documentation
 
@@ -45,7 +43,7 @@ If you're an agent picking up this project cold, read `AGENTS.md` §1 for the ex
 
 ## Status
 
-Design phase complete. Repository created and connected via SSH (`git@github.com:YsraelMauricio/Portfolio_SaaS.git`), local folder in place — no commits yet. Build starts at `TASKS.md` P0-1.
+Rust/Axum migration and full-regression work is tracked in `TASKS.md` Phase 9. The Laravel source remains temporary migration reference while API, data-restore, security, admin, frontend, and staging checks are completed.
 
 ## License / ownership
 
