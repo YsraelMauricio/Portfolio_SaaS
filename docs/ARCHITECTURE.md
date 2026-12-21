@@ -1,135 +1,106 @@
 # ARCHITECTURE.md — System Architecture
 
-**Complements `PROJECT_SPEC.md` v3.1, `DATA_MODEL.md`, and `API_SPEC.md`.**
+**Complements `PROJECT_SPEC.md`, `DATA_MODEL.md`, and `API_SPEC.md`.** Rust/Axum is the target backend runtime per `DECISIONS.md` D17. The previous Laravel source remains migration reference until the cutover review; it is not part of the target runtime.
 
 ---
 
 ## 1. Overview
 
-```
-┌─────────────────┐        /api/v1 (JSON)        ┌──────────────────┐
-│  frontend/       │ ───────────────────────────► │  backend/        │
-│  Next.js 16      │ ◄─────────────────────────── │  Laravel 13      │
-│  (App Router)    │      WebSocket (Reverb)       │  PHP-FPM         │
-└─────────────────┘                                └────────┬─────────┘
-                                                              │
-                       ┌──────────────┬───────────────────────┼──────────────┬─────────────┐
-                       ▼              ▼                       ▼              ▼             ▼
-                  PostgreSQL       Redis                  Groq API     Documenso      External
-                  (app data)       (cache/queues)         (chatbot)    (self-hosted)  payment gateways
+```text
+┌──────────────────┐       HTTP/JSON /api/v1       ┌──────────────────────┐
+│ frontend/         │ ────────────────────────────► │ backend-rust/        │
+│ Next.js App Router│ ◄──────────────────────────── │ Rust + Axum + Tokio  │
+│ English / Spanish │          WebSocket            │ API / workers        │
+└──────────────────┘                                └──────────┬───────────┘
+                                                               │
+                   ┌─────────────────┬────────────────────────┼──────────────┐
+                   ▼                 ▼                        ▼              ▼
+              PostgreSQL           Redis                  Groq Free      Integrations
+              business data        cache/queues            chatbot        Documenso,
+                                                                          payment providers
 ```
 
-Frontend and backend live in the same monorepo but communicate **exclusively through the versioned API** — neither ever imports code from the other directly. This is what lets a future Flutter app consume `backend/` unchanged.
+The frontend and backend communicate through the versioned API and documented WebSocket protocol. Neither imports implementation code from the other. This keeps `/api/v1` reusable by future clients.
 
 ---
 
-## 2. Scaffolding note — read this before touching folder structure
+## 2. Runtime and migration boundaries
 
-The folder tree in section 3 shows **only what we add on top of each framework's own standard scaffolding** — it is a curated highlight, not an exhaustive file listing. Concretely:
-
-1. **The first real step is running the standard CLI tools**, not creating folders by hand: `laravel new backend` (or `composer create-project laravel/laravel backend`) and `npx create-next-app@latest frontend` with the flags recorded in `TASKS.md` once that document exists.
-2. **Everything each tool generates stays exactly as generated** — `composer.json`, `package.json`, `artisan`, `.env`, `.env.example`, `.gitignore`, `vendor/`, `node_modules/`, `.next/`, `storage/`, `bootstrap/`, Laravel's own `public/index.php`, etc. **Nothing gets deleted.** If something in the default scaffolding looks unfamiliar or "extra," the default answer is to leave it — it is not in conflict with anything in this document.
-3. **`.gitignore` is not centralized.** Each subfolder keeps the `.gitignore` its own scaffolding tool generated (`frontend/.gitignore`, `backend/.gitignore`) — Git respects nested `.gitignore` files, so this is correct as-is. A minimal root-level `.gitignore` is added only for monorepo-wide concerns (OS files like `.DS_Store`, editor folders) — it does not duplicate what the subfolders already exclude.
-4. **`.env` files are per-subfolder** (`frontend/.env.local`, `backend/.env`), never a single shared one — Next.js and Laravel each read their own.
+- The Rust service uses Axum on Tokio and SQLx for PostgreSQL. Runtime dependencies and toolchain versions are pinned in Cargo manifests/lockfiles. API, queued work, scheduled work, and WebSockets run as distinct processes or service commands from the Rust codebase.
+- `backend/` is retained only as a read-only behavior and schema reference while parity is built. It must not be mounted into, installed in, or started by target runtime containers or CI.
+- `/api/v1`, the frontend's request and response shapes, existing PostgreSQL records, media references, and signed contract snapshots are preserved. Any contract change is documented in `API_SPEC.md` before implementation.
+- Rust SQL migrations are versioned and must support both a fresh database and an upgrade of existing data. Back up and restore the real schema into an isolated test volume before a PostgreSQL major upgrade or cutover. Never delete or reuse existing volumes to test a migration.
+- Browser auth is an HttpOnly session cookie protected by CSRF, as defined in `API_SPEC.md`. Admin authorization and verified 2FA are enforced on every admin route.
 
 ---
 
-## 3. Folder structure
+## 3. Repository structure
 
-```
+```text
 /
 ├── frontend/
-│   ├── app/
-│   │   ├── [locale]/                  # next-intl — en/es
-│   │   │   ├── (public)/              # Home, portfolio, services, blog, quote
-│   │   │   ├── (auth)/                # login, register
-│   │   │   ├── dashboard/             # Authenticated client
-│   │   │   └── admin/                 # Admin panel
-│   │   └── api/                       # Only internal Next.js routes (e.g. edge-only webhooks) — real logic lives in backend/
-│   ├── components/
-│   │   ├── ui/                        # Reusable glass components (glass-card, etc.)
-│   │   └── [domain]/                  # quotes/, dashboard/, blog/...
-│   ├── lib/                           # API client, utilities
-│   ├── messages/                      # en.json, es.json (next-intl — UI strings only, never business content)
+│   ├── app/[locale]/                 # next-intl, English and Spanish routes
+│   │   ├── (public)/                 # Home, portfolio, services, blog, quote
+│   │   ├── (auth)/                   # Login and registration
+│   │   ├── dashboard/                # Authenticated client experience
+│   │   └── admin/                    # Protected admin experience
+│   ├── components/                   # Shared UI and domain components
+│   ├── lib/                          # API client and utilities
+│   ├── messages/                     # UI strings only; no business content
 │   └── public/
-├── backend/
-│   ├── app/
-│   │   ├── Http/Controllers/Api/V1/   # One controller per group in API_SPEC.md
-│   │   ├── Models/                    # One Eloquent model per table in DATA_MODEL.md
-│   │   ├── Services/
-│   │   │   ├── Payments/              # PaymentProvider contract + one class per method (section 5)
-│   │   │   ├── Quotes/                # Parametric calculation engine
-│   │   │   └── Chatbot/               # AI SDK orchestration
-│   │   ├── Jobs/                      # Queues — one Job per async task (section 4 of PROJECT_SPEC.md)
-│   │   ├── Observers/                 # UserObserver (anonymization), etc. — never raw DB triggers
-│   │   └── Notifications/
-│   ├── database/
-│   │   ├── migrations/                # One per table in DATA_MODEL.md
-│   │   └── seeders/                   # Dev/staging data (section 4 of PROJECT_SPEC.md)
-│   └── routes/api_v1.php
-├── infra/
-│   ├── docker-compose.yml
-│   ├── docker-compose.staging.yml     # Environment override
-│   ├── Dockerfile.frontend
-│   ├── Dockerfile.backend
-│   └── nginx/
-├── .github/workflows/
-├── docs/                              # This document and the rest — yes, committed to GitHub
+├── backend-rust/
+│   ├── Cargo.toml / Cargo.lock       # Pinned Rust dependency graph
+│   ├── src/                          # Axum API, domain services, workers
+│   ├── migrations/                   # Versioned SQLx PostgreSQL migrations
+│   └── tests/                        # Unit, integration, and contract tests
+├── backend/                          # Temporary legacy reference during cutover
+├── infra/                            # Compose, container files, nginx
+├── .github/workflows/                # Rust and frontend checks
+├── docs/                             # Persistent system specifications
 ├── AGENTS.md
 └── README.md
 ```
+
+The Rust module layout may grow as specialist work lands, but data and API contracts remain controlled by `DATA_MODEL.md` and `API_SPEC.md`.
 
 ---
 
 ## 4. Docker Compose services
 
-| Service | Base image | Port (dev) | Depends on |
-|---|---|---|---|
-| `frontend` | node:22-alpine | 3000 | `backend` |
-| `backend` | php:8.3-fpm | 8000 | `postgres`, `redis` |
-| `postgres` | postgres:16 | 5432 | — |
-| `redis` | redis:7-alpine | 6379 | — |
-| `reverb` | PHP process inside the `backend` image | 8080 | `redis` |
-| `queue-worker` | Same image as `backend`, `php artisan queue:work` | — | `redis`, `postgres` |
-| `scheduler` | Same image as `backend`, cron running `php artisan schedule:run` every minute | — | `postgres` |
-| `umami` | ghcr.io/umami-software/umami | 3001 | `umami-db` (its own Postgres) |
-| `listmonk` | listmonk/listmonk | 3002 | `listmonk-db` (its own Postgres) |
-| `glitchtip` | glitchtip/glitchtip | 3003 | its own Postgres |
-| `documenso` | documenso/documenso | 3004 | its own Postgres |
-| `mailpit` | axllent/mailpit | 8025 (UI) | — |
-| `nginx` | nginx:alpine | 80/443 | `frontend`, `backend` |
+Compose keeps the existing support-service topology and data volumes. The application services are:
 
-**Important:** Umami, Listmonk, GlitchTip, and Documenso each use their **own separate Postgres database** (independent containers, not the project's main database) — so an update or failure in any of these support tools never puts business data (`quotes`, `projects`, `payments`) at risk.
+| Service | Responsibility | Dependencies |
+|---|---|---|
+| `frontend` | Next.js web application | Rust API |
+| `backend` | Rust/Axum HTTP and WebSocket API | `postgres`, `redis` |
+| `queue-worker` | Async notifications, chatbot escalation, and domain jobs | `postgres`, `redis` |
+| `scheduler` | Retention, reminders, backup coordination, and periodic jobs | `postgres`, `redis` |
+| `postgres` | Portfolio business data | — |
+| `redis` | Cache, rate limits, and job transport | — |
+| `nginx` | Reverse proxy for frontend, `/api/v1`, WebSockets, and media downloads | `frontend`, `backend` |
 
-**Database access:** Laravel connects as the **owner of its own database**, never as the Postgres superuser. Setting `POSTGRES_USER`/`POSTGRES_DB` in the `postgres` service to project-specific values (not the default `postgres`/`postgres`) gives that user full control over its own database — enough to run every migration — without any reach into the isolated databases the support services above use, and without cluster-wide superuser rights nobody but a human doing manual admin work should have.
+Umami, Listmonk, GlitchTip, Documenso, and Mailpit remain separate support services. Support services keep their own databases and named volumes. No support-service database is merged into the business database. Service image tags and health checks are pinned/reviewed by DevOps; production secrets are supplied by the operator and never committed.
 
-**Async jobs** (`queue-worker`) and **scheduled tasks** (`scheduler`) are containers separate from `backend` itself — if the web process restarts, queues and cron aren't interrupted.
+Development, staging, and production use the same Rust application image with environment-specific configuration. Staging migration and restore checks run against isolated volumes. Existing local and staging volume names remain intact during backend replacement.
 
 ---
 
 ## 5. Code conventions
 
-- **Backend:** PSR-12, one Eloquent model per table, one `FormRequest` per write endpoint for validation (never validate inline in the controller).
-- **Frontend:** components in `PascalCase`, hooks in `camelCase` prefixed with `use`, one file per component.
-- **API route names:** exactly as they appear in `API_SPEC.md` — do not translate or rename mid-implementation.
-- **UI strings** (buttons, labels): in `frontend/messages/{locale}.json`, never hardcoded in the component.
-- **Translatable business content** (posts, portfolio): in the `*_translations` tables in `DATA_MODEL.md`, never in `messages/`.
+- **Backend:** stable Rust, Axum/Tokio, SQLx and parameterized queries. Keep route handlers thin, validation explicit, and business rules in testable domain services. Use transactions for multi-record financial, contract, and webhook operations.
+- **Frontend:** components in `PascalCase`; hooks in `camelCase` prefixed with `use`; one component per file where practical.
+- **API route names:** exactly as documented in `API_SPEC.md`. Update the contract before implementing a new route or changing a field.
+- **UI strings:** `frontend/messages/{locale}.json`, never hardcoded in components.
+- **Translatable business content:** database translation tables accessed through the API, never duplicated into `messages/`.
+- **Dependencies:** commit lockfiles; use supported stable free/open-source components. No paid API or paid-tier fallback is permitted by `CONSTRAINTS.md`.
 
 ---
 
-## 6. `PaymentProvider` pattern
+## 6. Payments and data integrity
 
-Referenced in section 12 of `PROJECT_SPEC.md`. Common interface in `backend/app/Services/Payments/`:
+Payment methods implement a Rust provider abstraction with one adapter per provider. The provider boundary owns checkout initiation and signature verification; shared domain logic owns payment state transitions. For every webhook, verify the signature before processing, then enforce `provider_transaction_id` idempotency at the database constraint as well as in application logic. Payment amounts derive from the signed contract's frozen quote snapshot, not browser input. See `SECURITY.md` and `API_SPEC.md` for required flow ordering.
 
-```php
-interface PaymentProvider {
-    public function initiate(Project $project, float $amountUsd): array; // → data for the frontend (QR, link, instructions)
-    public function verifyWebhookSignature(Request $request): bool;
-    public function processWebhook(Request $request): Payment;
-}
-```
-
-One class per method: `OpenBcbProvider`, `BinancePayProvider`, `PaypalProvider`, `BankTransferProvider` (this last one has `verifyWebhookSignature` always return `true`, since there's no webhook — confirmation is manual via `PATCH /admin/payments/{id}/confirm`). The payment controller never knows the details of any individual provider, it only calls the interface — adding a new payment method later is a new class, not a change to the existing controller.
+The quote calculator reads the active category/product/modifier configuration from PostgreSQL. Price changes create history records. Contract snapshots are immutable after creation. Admin deactivation preserves records referenced by quotes or contracts.
 
 ---
 
@@ -137,22 +108,23 @@ One class per method: `OpenBcbProvider`, `BinancePayProvider`, `PaypalProvider`,
 
 | Service | Integration point | Notes |
 |---|---|---|
-| **Groq** | `Services/Chatbot/` via Laravel 13's AI SDK | Response streamed via Reverb, never blocking the HTTP request |
-| **Documenso** | Webhook `POST /webhooks/documenso` | Self-hosted, own container |
-| **OpenBCB** | `Services/Payments/OpenBcbProvider` | Banco Central de Bolivia's public API |
-| **PayPal / Binance Pay** | `Services/Payments/*Provider` | Webhooks with mandatory signature verification |
-| **WhatsApp / Telegram** | No API — just building `wa.me` / `t.me/{username}` links | No cost, no business API approval needed for either |
+| **Groq** | Rust chatbot provider adapter | Free plan only, no payment method or paid fallback; offer human escalation when limited or unavailable |
+| **Documenso** | `POST /webhooks/documenso` | Self-hosted support service; verify signatures before processing |
+| **OpenBCB** | Payment provider adapter | Public BCB API; use sandbox/mocks where available during development |
+| **PayPal / Binance Pay** | Payment provider adapters | Sandbox or mocks during development; verify webhook signatures and idempotency |
+| **WhatsApp / Telegram** | Link generation | `wa.me` / `t.me` URLs; no paid API requirement |
+| **Redis** | Cache and job transport | Self-hosted in development and deployment |
 
 ---
 
 ## 8. Environments and deployment
 
-Three environments (section 4 of `PROJECT_SPEC.md`): **local** (`docker-compose.yml`), **staging** (`docker-compose.yml` + `docker-compose.staging.yml`, a production replica seeded with test data), **production**.
+The project has local, staging, and production environments. Rust API, worker, and scheduler run separately from Next.js, with the same pinned source and configuration contracts across environments. A deployment target change is configuration/infrastructure work and must not require changing business logic.
 
-Frontend and backend are containerized separately from day one — the final choice between Hostinger or AWS (section 2 of `PROJECT_SPEC.md`) should require only configuration changes in `infra/`, not code changes.
+Major dependency or PostgreSQL upgrades require a reproducible build, clean test suite, backup/restore proof, and staging verification before production cutover. Keep frontend fonts self-hosted so production builds do not depend on fetching Google Fonts.
 
 ---
 
 ## 9. Security at the architecture level
 
-Full detail in `SECURITY.md` (pending). What already shapes the architecture now: CORS restricted to the frontend's own domain, mandatory signature verification on every webhook before it touches `Services/Payments/`, 2FA enforced at the `Middleware` level for `/admin/*` routes, `.env` kept out of version control from the first commit (`.gitignore`, per section 2).
+Full requirements are in `SECURITY.md`. CORS allows only the frontend origin. Admin endpoints require an authenticated session, role authorization, and verified 2FA. Mutations require CSRF protection. File uploads validate content and size server-side. Webhooks verify signatures first. Passwords use a standard password-hashing implementation; existing bcrypt hashes remain verifiable and can be upgraded on successful login. Secrets remain outside source control and are never included in fixtures or logs.
