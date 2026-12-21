@@ -1,6 +1,6 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { Link, usePathname } from '@/i18n/navigation';
 import { logout } from '@/app/lib/api';
 import { useAuth } from '@/app/lib/useAuth';
@@ -173,15 +173,17 @@ export default function Navigation() {
 
 function LocaleSwitcher() {
   const t = useTranslations('Navigation');
+  const currentLocale = useLocale();
   const pathname = usePathname();
   const router = useRouter();
 
-  const currentLocale = pathname?.split('/')[1] || 'en';
   const otherLocale = currentLocale === 'en' ? 'es' : 'en';
 
   const switchLocale = () => {
-    // Navigate to the same path but with different locale
-    const newPath = pathname?.replace(/^\/[^\/]+/, `/${otherLocale}`) || `/${otherLocale}`;
+    const currentPath = pathname || '/';
+    const newPath = otherLocale === 'en'
+      ? currentPath
+      : currentPath === '/' ? `/${otherLocale}` : `/${otherLocale}${currentPath}`;
     router.push(newPath);
   };
 
@@ -190,7 +192,7 @@ function LocaleSwitcher() {
       type="button"
       onClick={switchLocale}
       className="px-3 py-1.5 text-xs font-medium rounded-lg border border-[var(--glass-border)] text-text-muted hover:bg-[var(--surface-rgb)]/10 transition-colors uppercase"
-      aria-label={t('language')}
+      aria-label={`${otherLocale.toUpperCase()} ${t('language')}`}
     >
       {otherLocale === 'en' ? 'EN' : 'ES'}
     </button>

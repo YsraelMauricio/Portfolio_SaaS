@@ -1,3 +1,5 @@
+import Script from 'next/script';
+
 /**
  * ThemeScript — inline script that runs before first paint to sync
  * the user's persisted theme preference with the <html> data-theme attribute.
@@ -5,13 +7,15 @@
  * Without this, a client-side React effect would cause a flash of the
  * wrong theme (FOUC) before hydration completes.
  *
- * This is a client component by necessity (it renders a <script>), but
- * the script itself is pure vanilla JS that executes synchronously.
+ * The beforeInteractive strategy keeps the preference in sync before the
+ * first paint without rendering a raw script element through React hydration.
  */
 
 export default function ThemeScript() {
   return (
-    <script
+    <Script
+      id="theme-init"
+      strategy="beforeInteractive"
       dangerouslySetInnerHTML={{
         __html: `
           (function() {

@@ -76,7 +76,7 @@ export default function PortfolioListPage() {
               onClick={() => setSelectedTech('')}
               className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${
                 !selectedTech
-                  ? 'bg-primary text-white'
+                  ? 'bg-primary text-on-primary'
                   : 'glass-card--light text-text-muted border border-[var(--glass-border)] hover:border-primary/30'
               }`}
             >
@@ -89,7 +89,7 @@ export default function PortfolioListPage() {
                 onClick={() => setSelectedTech(tech)}
                 className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${
                   selectedTech === tech
-                    ? 'bg-primary text-white'
+                    ? 'bg-primary text-on-primary'
                     : 'glass-card--light text-text-muted border border-[var(--glass-border)] hover:border-primary/30'
                 }`}
               >

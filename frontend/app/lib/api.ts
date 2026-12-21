@@ -4,6 +4,13 @@ export interface ApiResponse<T> {
   errors?: string[];
 }
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || (typeof window !== 'undefined'
   ? `${window.location.origin}/api/v1`
   : 'http://localhost:8080/api/v1');
@@ -59,7 +66,13 @@ export async function fetchApi<T>(
 
   if (!res.ok) {
     const error = await res.json().catch(() => ({ errors: ['Request failed'] }));
-    throw new Error(error.errors?.[0] || `HTTP ${res.status}`);
+    const errors = error.errors;
+    const firstError = Array.isArray(errors)
+      ? errors[0]
+      : errors && typeof errors === 'object'
+        ? Object.values(errors as Record<string, unknown>).flatMap((value) => Array.isArray(value) ? value : [value])[0]
+        : undefined;
+    throw new ApiError(typeof firstError === 'string' ? firstError : `HTTP ${res.status}`, res.status);
   }
 
   return res.json();

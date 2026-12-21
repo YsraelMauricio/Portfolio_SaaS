@@ -95,7 +95,7 @@ export default function AdminTestimonialsPage() {
             onClick={() => setStatusFilter(filter)}
             className={`px-4 py-2 text-sm font-medium rounded-lg motion-safe:transition-colors ${
               statusFilter === filter
-                ? 'bg-primary text-white'
+                ? 'bg-primary text-on-primary'
                 : 'glass-card--light text-text-muted hover:border-primary/30'
             }`}
           >

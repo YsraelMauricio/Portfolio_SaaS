@@ -15,10 +15,19 @@ export default async function FeaturedPortfolio() {
   // Use SERVER_API_URL for SSR (Docker-internal: http://nginx/api/v1)
   // fallback to NEXT_PUBLIC_API_URL for local dev
   const apiUrl = process.env.SERVER_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1';
-  const res = await fetch(`${apiUrl}/portfolio?featured=true`, {
-    next: { revalidate: 3600 },
-  });
-  const { data: items }: { data: PortfolioItem[] } = await res.json();
+  let items: PortfolioItem[] = [];
+  try {
+    const res = await fetch(`${apiUrl}/portfolio?featured=true`, {
+      next: { revalidate: 3600 },
+    });
+    if (res.ok) {
+      const response = await res.json() as { data?: PortfolioItem[] };
+      items = Array.isArray(response.data) ? response.data : [];
+    }
+  } catch {
+    // Keep the public homepage available when the API is down or not running
+    // during a static build. The empty state remains useful in either case.
+  }
 
   return (
     <div className="grid sm:grid-cols-3 gap-6">

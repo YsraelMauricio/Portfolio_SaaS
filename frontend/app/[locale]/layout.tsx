@@ -4,7 +4,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import { getMessages, getTranslations, setRequestLocale } from 'next-intl/server';
 import { notFound } from 'next/navigation';
 import { routing } from '@/i18n/routing';
-import { Space_Grotesk, Inter, JetBrains_Mono } from 'next/font/google';
+import localFont from 'next/font/local';
 import Navigation from './components/Navigation';
 import Footer from './components/Footer';
 import ChatWidget from './components/ChatWidget';
@@ -12,25 +12,25 @@ import ThemeScript from './components/ThemeScript';
 import Script from 'next/script';
 import '../globals.css';
 
-const spaceGrotesk = Space_Grotesk({
-  subsets: ['latin'],
-  weight: ['500', '600', '700'],
+const spaceGrotesk = localFont({
+  src: '../../public/fonts/space-grotesk-latin.woff2',
+  weight: '300 700',
   display: 'swap',
-  variable: '--font-display',
+  variable: '--font-display-family',
 });
 
-const inter = Inter({
-  subsets: ['latin'],
-  weight: ['400', '500', '600'],
+const inter = localFont({
+  src: '../../public/fonts/inter-latin.woff2',
+  weight: '100 900',
   display: 'swap',
-  variable: '--font-body',
+  variable: '--font-body-family',
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
-  weight: ['400', '500'],
+const jetbrainsMono = localFont({
+  src: '../../public/fonts/jetbrains-mono-latin.woff2',
+  weight: '100 800',
   display: 'swap',
-  variable: '--font-mono',
+  variable: '--font-mono-family',
 });
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://ysraelmauricio.com';
@@ -102,7 +102,7 @@ export default async function LocaleLayout({ children, params }: Props) {
       className={`${spaceGrotesk.variable} ${inter.variable} ${jetbrainsMono.variable} h-full antialiased`}
       suppressHydrationWarning
     >
-      <body className="min-h-full flex flex-col">
+      <body className="min-h-full flex flex-col font-body">
         {/* Inline theme-sync script — runs before any paint to prevent FOUC */}
         <ThemeScript />
 
@@ -113,18 +113,8 @@ export default async function LocaleLayout({ children, params }: Props) {
           dangerouslySetInnerHTML={{ __html: JSON.stringify(personJsonLd) }}
         />
 
-        {/* Mesh gradient background — always present behind glass surfaces */}
-        <div
-          className="fixed inset-0 -z-10 pointer-events-none"
-          aria-hidden="true"
-          style={{
-            background: `
-              radial-gradient(circle at 18% 22%, rgba(0, 212, 255, 0.16) 0%, transparent 40%),
-              radial-gradient(circle at 85% 18%, rgba(109, 40, 217, 0.22) 0%, transparent 45%),
-              radial-gradient(circle at 25% 82%, rgba(52, 211, 153, 0.14) 0%, transparent 42%)
-            `,
-          }}
-        />
+        {/* Theme-aware mesh stays behind glass surfaces. */}
+        <div className="theme-mesh fixed inset-0 -z-10 pointer-events-none" aria-hidden="true" />
 
         <NextIntlClientProvider messages={messages}>
           <Navigation />

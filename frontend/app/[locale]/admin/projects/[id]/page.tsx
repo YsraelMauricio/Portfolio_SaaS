@@ -191,7 +191,7 @@ export default function AdminProjectDetailPage() {
                 type="button"
                 disabled={actionLoading !== null}
                 onClick={() => handleStatusChange(status)}
-                className="px-4 py-2 text-sm font-medium rounded-lg bg-primary text-white hover:bg-primary/90 disabled:opacity-50 motion-safe:transition-colors"
+                className="px-4 py-2 text-sm font-medium rounded-lg bg-primary text-on-primary hover:bg-primary/90 disabled:opacity-50 motion-safe:transition-colors"
               >
                 {actionLoading === `status-${status}` ? 'Updating...' : `Mark as ${STATUS_LABEL[status] ?? status}`}
               </button>
@@ -300,7 +300,7 @@ export default function AdminProjectDetailPage() {
               <button
                 type="submit"
                 disabled={actionLoading === 'milestone'}
-                className="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 motion-safe:transition-colors"
+                className="px-4 py-2 text-sm font-medium bg-primary text-on-primary rounded-lg hover:bg-primary/90 disabled:opacity-50 motion-safe:transition-colors"
               >
                 {actionLoading === 'milestone' ? 'Adding...' : 'Add'}
               </button>

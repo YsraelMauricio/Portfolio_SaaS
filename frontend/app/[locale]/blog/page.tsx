@@ -68,7 +68,7 @@ export default function BlogListPage() {
             onClick={() => { setPillar(''); setPage(1); }}
             className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${
               !pillar
-                ? 'bg-primary text-white'
+                ? 'bg-primary text-on-primary'
                 : 'glass-card--light text-text-muted border border-[var(--glass-border)] hover:border-primary/30'
             }`}
           >
@@ -81,7 +81,7 @@ export default function BlogListPage() {
               onClick={() => { setPillar(p); setPage(1); }}
               className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${
                 pillar === p
-                  ? 'bg-primary text-white'
+                  ? 'bg-primary text-on-primary'
                   : 'glass-card--light text-text-muted border border-[var(--glass-border)] hover:border-primary/30'
               }`}
             >

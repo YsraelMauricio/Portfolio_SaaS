@@ -414,7 +414,7 @@ export default function ChatWidget() {
       <button
         type="button"
         onClick={handleOpen}
-        className="fixed bottom-6 right-6 z-50 w-14 h-14 bg-primary text-white rounded-full shadow-lg hover:brightness-110 transition-all flex items-center justify-center"
+        className="fixed bottom-6 right-6 z-50 w-14 h-14 bg-primary text-on-primary rounded-full shadow-lg hover:brightness-110 transition-all flex items-center justify-center"
         aria-label={t('chat.open')}
       >
         {icons.chat}
@@ -440,7 +440,7 @@ export default function ChatWidget() {
         }
       >
         {/* ---- Header ---- */}
-        <div className="flex items-center justify-between px-4 py-3 bg-primary text-white shrink-0">
+        <div className="flex items-center justify-between px-4 py-3 bg-primary text-on-primary shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="relative flex w-2 h-2 shrink-0">
               <span className="absolute inline-flex w-full h-full rounded-full bg-green-400 opacity-75 motion-safe:animate-ping" />
@@ -482,7 +482,7 @@ export default function ChatWidget() {
                     <div
                       className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
                         msg.role === 'user'
-                          ? 'bg-primary text-white rounded-br-md'
+                          ? 'bg-primary text-on-primary rounded-br-md'
                           : 'glass-card--light text-text rounded-bl-md'
                       }`}
                     >

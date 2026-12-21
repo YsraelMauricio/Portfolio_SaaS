@@ -202,7 +202,7 @@ export default function AdminBlogPage() {
           <button
             type="button"
             onClick={handleCreateNew}
-            className="px-4 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary/90 motion-safe:transition-colors"
+            className="px-4 py-2 text-sm font-medium bg-primary text-on-primary rounded-lg hover:bg-primary/90 motion-safe:transition-colors"
           >
             New Post
           </button>
@@ -276,7 +276,7 @@ export default function AdminBlogPage() {
                 type="button"
                 onClick={() => setActiveTab('en')}
                 className={`px-4 py-2 text-sm font-medium rounded-lg motion-safe:transition-colors ${
-                  activeTab === 'en' ? 'bg-primary text-white' : 'bg-text-muted/10 text-text-muted'
+                  activeTab === 'en' ? 'bg-primary text-on-primary' : 'bg-text-muted/10 text-text-muted'
                 }`}
               >
                 English
@@ -285,7 +285,7 @@ export default function AdminBlogPage() {
                 type="button"
                 onClick={() => setActiveTab('es')}
                 className={`px-4 py-2 text-sm font-medium rounded-lg motion-safe:transition-colors ${
-                  activeTab === 'es' ? 'bg-primary text-white' : 'bg-text-muted/10 text-text-muted'
+                  activeTab === 'es' ? 'bg-primary text-on-primary' : 'bg-text-muted/10 text-text-muted'
                 }`}
               >
                 Español
@@ -390,7 +390,7 @@ export default function AdminBlogPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-6 py-2 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 motion-safe:transition-colors"
+                  className="px-6 py-2 text-sm font-medium bg-primary text-on-primary rounded-lg hover:bg-primary/90 disabled:opacity-50 motion-safe:transition-colors"
                 >
                   {saving ? 'Saving...' : 'Save Post'}
                 </button>
