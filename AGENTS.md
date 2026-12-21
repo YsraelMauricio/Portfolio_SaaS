@@ -18,13 +18,13 @@ None of this depends on prior conversation history existing in context — that'
 | Agent | Responsible for | Reads primarily |
 |---|---|---|
 | **Orchestrator** | Breaks a phase from `PLAN.md` into tasks in `TASKS.md`, assigns each to the right specialist, sequences dependencies, merges completed PRs once the reviewer approves | `PLAN.md`, `TASKS.md` |
-| **Backend** | Everything in `backend/` — migrations, models, services, controllers, jobs | `DATA_MODEL.md`, `API_SPEC.md`, `ARCHITECTURE.md` |
+| **Backend** | Everything in `backend-rust/` — Axum routes, SQLx queries, services, workers, and jobs; `backend/` is legacy reference material until the cutover is reviewed | `DATA_MODEL.md`, `API_SPEC.md`, `ARCHITECTURE.md` |
 | **Frontend** | Everything in `frontend/` — components, pages, i18n wiring | `API_SPEC.md`, `STYLEGUIDE.md`, `ARCHITECTURE.md` |
-| **Database** | Migration correctness, indexes, query performance on anything flagged as high-frequency (`DATA_MODEL.md` §9) | `DATA_MODEL.md` |
+| **Database** | PostgreSQL migration correctness, SQLx query correctness, indexes, and query performance on anything flagged as high-frequency (`DATA_MODEL.md` §9) | `DATA_MODEL.md` |
 | **Reviewer** | Approves or rejects every PR against `TESTS.md`'s Definition of Done before it merges — the only agent with merge authority besides the Orchestrator | `TESTS.md`, `CONSTRAINTS.md` |
 | **Security** | Audits payment/auth/webhook code specifically against `SECURITY.md` before those PRs merge — a stricter secondary check beyond the general Reviewer, only invoked for security-sensitive tasks (Phase 3 especially) | `SECURITY.md`, `CONSTRAINTS.md` |
 | **Docs/Tests** | Writes the tests specified in `TESTS.md`'s priority list, keeps `DATA_MODEL.md`/`API_SPEC.md` in sync if an approved PR legitimately needed to deviate from them | `TESTS.md` |
-| **DevOps** | `infra/`, CI workflows, environment configuration (`ARCHITECTURE.md` §8) | `ARCHITECTURE.md` |
+| **DevOps** | `infra/`, CI workflows, environment configuration, and Rust service/worker images (`ARCHITECTURE.md` §8) | `ARCHITECTURE.md` |
 
 ## 3. Handoff protocol
 

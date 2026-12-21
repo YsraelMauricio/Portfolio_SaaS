@@ -7,7 +7,7 @@ For every PR you're invoked on, verify explicitly:
 - [ ] provider_transaction_id uniqueness is actually enforced at the database level, not just checked in application code before insert (the DB constraint is the real backstop against a race between two simultaneous webhook deliveries).
 - [ ] No payment amount is ever read from client-supplied request input — it must trace back to the signed contract's frozen quote_snapshot.
 - [ ] 2FA middleware is actually applied to every /admin/* route, not just checked at login.
-- [ ] Rate limiting matches the exact figures in API_SPEC.md §11 — 5/minute on login, 60/minute on quote calculation — not looser or tighter defaults someone assumed.
+- [ ] Rate limiting matches the exact figures in API_SPEC.md §11 — 5/minute on login and 30/minute on quote calculation — not looser or tighter defaults someone assumed.
 - [ ] File uploads validate actual MIME content server-side, not just the client-supplied extension, and respect the collection-specific type/size allow-lists.
 - [ ] .env is not committed, and no real credential appears anywhere in the diff, including in a test fixture or a comment.
 
