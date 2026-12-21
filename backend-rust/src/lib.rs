@@ -1,0 +1,134 @@
+mod errors;
+
+use axum::{
+    Json, Router,
+    http::{HeaderName, Method, header},
+    routing::get,
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower_http::{
+    cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer},
+    limit::RequestBodyLimitLayer,
+    trace::TraceLayer,
+};
+use url::Url;
+
+pub use errors::ApiError;
+
+#[derive(Clone)]
+pub struct AppState {
+    db: PgPool,
+    frontend_origin: String,
+}
+
+impl AppState {
+    pub fn new(db: PgPool, frontend_url: &str) -> Result<Self, url::ParseError> {
+        let parsed = Url::parse(frontend_url)?;
+        let host = parsed.host_str().unwrap_or_default();
+        let origin = match parsed.port() {
+            Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+            None => format!("{}://{host}", parsed.scheme()),
+        };
+        Ok(Self {
+            db,
+            frontend_origin: origin,
+        })
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let origin = state
+        .frontend_origin
+        .parse()
+        .expect("frontend origin was validated in AppState::new");
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::exact(origin))
+        .allow_credentials(true)
+        .allow_methods(AllowMethods::list([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ]))
+        .allow_headers(AllowHeaders::list([
+            header::ACCEPT,
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static("x-xsrf-token"),
+        ]));
+
+    Router::new()
+        .route("/health/live", get(live))
+        .route("/health/ready", get(ready))
+        .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+async fn live() -> Json<Value> {
+    Json(json!({"status": "ok"}))
+}
+
+async fn ready(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+        .map_err(|_| ApiError::Unavailable("database is not ready"))?;
+    Ok(Json(json!({"status": "ready"})))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use sqlx::postgres::PgPoolOptions;
+    use tower::ServiceExt;
+
+    use super::{AppState, build_router};
+
+    fn app() -> axum::Router {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://test:test@127.0.0.1:1/test")
+            .expect("valid lazy PostgreSQL URL");
+        build_router(AppState::new(pool, "http://localhost:3000").unwrap())
+    }
+
+    #[tokio::test]
+    async fn liveness_does_not_depend_on_database_availability() {
+        let response = app()
+            .oneshot(Request::get("/health/live").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, r#"{"status":"ok"}"#);
+    }
+
+    #[tokio::test]
+    async fn cors_allows_only_the_configured_frontend_origin() {
+        let response = app()
+            .oneshot(
+                Request::get("/health/live")
+                    .header("origin", "http://localhost:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
+            "http://localhost:3000"
+        );
+    }
+}

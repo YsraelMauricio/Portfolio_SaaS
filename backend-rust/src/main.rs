@@ -1,0 +1,104 @@
+use std::{env, net::SocketAddr, time::Duration};
+
+use portfolio_saas::{AppState, build_router};
+use sqlx::postgres::PgPoolOptions;
+use tokio::{signal, time::interval};
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_target(false)
+        .init();
+
+    match env::args().nth(1).as_deref().unwrap_or("serve") {
+        "serve" => serve().await?,
+        "worker" => wait_for_shutdown("worker").await,
+        "scheduler" => wait_for_shutdown("scheduler").await,
+        unknown => {
+            return Err(format!(
+                "unknown command `{unknown}`; expected serve, worker, or scheduler"
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let bind: SocketAddr = env::var("APP_BIND")
+        .unwrap_or_else(|_| "0.0.0.0:8000".to_owned())
+        .parse()?;
+    let database_url = database_url()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(
+            env::var("DB_MAX_CONNECTIONS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(15),
+        )
+        .acquire_timeout(Duration::from_secs(3))
+        .connect(&database_url)
+        .await?;
+    let frontend_url =
+        env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_owned());
+    let state = AppState::new(pool, &frontend_url)?;
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    info!(address = %bind, "Portfolio_SaaS API listening");
+    axum::serve(listener, build_router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
+
+async fn wait_for_shutdown(process: &'static str) {
+    info!(
+        process,
+        "process is ready; domain job handlers are not implemented yet"
+    );
+    let mut heartbeat = interval(Duration::from_secs(30));
+    loop {
+        tokio::select! {
+            _ = heartbeat.tick() => info!(process, "process heartbeat"),
+            _ = shutdown_signal() => break,
+        }
+    }
+}
+
+fn database_url() -> Result<String, Box<dyn std::error::Error>> {
+    if let Ok(url) = env::var("DATABASE_URL")
+        && !url.is_empty()
+    {
+        return Ok(url);
+    }
+    let host = env::var("DB_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    let port = env::var("DB_PORT").unwrap_or_else(|_| "5432".to_owned());
+    let name = env::var("DB_DATABASE").unwrap_or_else(|_| "portfolio_saas".to_owned());
+    let username = env::var("DB_USERNAME").unwrap_or_else(|_| "portfolio_saas".to_owned());
+    let password = env::var("DB_PASSWORD").unwrap_or_default();
+    let mut url = url::Url::parse(&format!("postgres://{host}:{port}/{name}"))?;
+    url.set_username(&username)
+        .map_err(|_| "invalid database username")?;
+    url.set_password(Some(&password))
+        .map_err(|_| "invalid database password")?;
+    Ok(url.to_string())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut terminate) = signal::unix::signal(signal::unix::SignalKind::terminate()) {
+            terminate.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
+}
