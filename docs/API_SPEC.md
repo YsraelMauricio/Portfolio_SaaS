@@ -4,7 +4,7 @@
 ```json
 { "data": {}, "meta": {}, "errors": [] }
 ```
-Authentication via **Laravel Sanctum** (Bearer token). Endpoints marked 🔒 require an authenticated session; 🔒👑 additionally require the `admin` role; unmarked = public.
+Browser authentication uses an **HttpOnly session cookie and CSRF protection**. The browser first calls `GET /sanctum/csrf-cookie` at the API origin, sends cookies with requests, and includes the decoded `XSRF-TOKEN` cookie as `X-XSRF-TOKEN` on every state-changing request. Do not persist auth tokens in browser storage. Non-browser clients may use revocable bearer tokens if needed. Endpoints marked 🔒 require an authenticated principal; 🔒👑 additionally require the `admin` role and completed 2FA; unmarked = public.
 
 ---
 
@@ -12,8 +12,8 @@ Authentication via **Laravel Sanctum** (Bearer token). Endpoints marked 🔒 req
 
 | Method | Route | Notes |
 |---|---|---|
-| POST | `/auth/register` | `{ name, email, password }` |
-| POST | `/auth/login` | `{ email, password }` → `{ token, user }` |
+| POST | `/auth/register` | `{ name, email, password, password_confirmation }` → `{ user }`; establishes the browser session |
+| POST | `/auth/login` | `{ email, password }` → `{ user }`; establishes the browser session |
 | POST | `/auth/logout` | 🔒 |
 | GET | `/auth/user` | 🔒 Current user |
 | GET | `/auth/{provider}/redirect` | `provider` = `google`\|`github`\|`facebook` |
@@ -96,8 +96,13 @@ Authentication via **Laravel Sanctum** (Bearer token). Endpoints marked 🔒 req
 | GET | `/blog/posts?locale=&pillar=` | Public — only `status: published`, joined with `blog_post_translations` for the requested locale |
 | GET | `/blog/posts/{slug}` | |
 | POST | `/blog/posts/{id}/comments` | 🔒 `status: pending` by default |
-| GET/POST/PATCH/DELETE | `/admin/blog/posts` | 🔒👑 Full CRUD, includes uploading `featured_image` and editing every `blog_post_translations` row |
-| PATCH | `/admin/blog/comments/{id}/moderate` | 🔒👑 `{ status }` |
+| GET | `/admin/blog/posts?locale=&page=&per_page=` | 🔒👑 All posts, including drafts and soft-deleted posts; translations and author included; paginated |
+| POST | `/admin/blog/posts` | 🔒👑 `{ slug, pillar, status: draft\|published, published_at?, translations: [{ locale, title, summary, content, meta_title?, meta_description? }] }`; optional `featured_image` multipart file |
+| GET | `/admin/blog/posts/{id}` | 🔒👑 Includes translations, author, and comments |
+| PATCH | `/admin/blog/posts/{id}` | 🔒👑 Partial update of the POST fields |
+| DELETE | `/admin/blog/posts/{id}` | 🔒👑 Soft-delete |
+| GET | `/admin/blog/comments?status=pending\|approved\|rejected&page=&per_page=` | 🔒👑 Moderation queue across all posts; status filter optional; include author and post identifiers; paginated |
+| PATCH | `/admin/blog/comments/{id}/moderate` | 🔒👑 `{ status: approved\|rejected }` |
 
 ---
 
@@ -107,9 +112,14 @@ Authentication via **Laravel Sanctum** (Bearer token). Endpoints marked 🔒 req
 |---|---|---|
 | GET | `/portfolio?tag=&locale=` | Filters on `technologies` |
 | GET | `/portfolio/{slug}` | |
-| GET/POST/PATCH/DELETE | `/admin/portfolio` | 🔒👑 CRUD for `portfolio_projects` and their `portfolio_project_translations` — not explicitly listed in section 18 of `PROJECT_SPEC.md`, but a necessary implication: portfolio content has to be editable from somewhere |
+| GET | `/admin/portfolio?locale=` | 🔒👑 All projects, including soft-deleted projects, with translations |
+| POST | `/admin/portfolio` | 🔒👑 `{ slug, technologies?, demo_url?, repo_url?, is_this_platform?, sort_order, translations: [{ locale, title, description, key_result? }] }`; optional `featured_image` multipart file |
+| GET | `/admin/portfolio/{id}` | 🔒👑 Includes translations, including for soft-deleted projects |
+| PATCH | `/admin/portfolio/{id}` | 🔒👑 Partial update of the POST fields |
+| DELETE | `/admin/portfolio/{id}` | 🔒👑 Soft-delete |
 | GET | `/testimonials` | Only `status: approved` |
 | POST | `/testimonials` | 🔒 `status: pending` |
+| GET | `/admin/testimonials?status=pending\|approved\|rejected` | 🔒👑 All testimonials for moderation; status filter optional; ordered newest first |
 | PATCH | `/admin/testimonials/{id}/approve` | 🔒👑 |
 | PATCH | `/admin/testimonials/{id}/reject` | 🔒👑 Distinguishes "declined" from "not yet reviewed" — without this, `pending` would mean both |
 
@@ -129,6 +139,7 @@ Authentication via **Laravel Sanctum** (Bearer token). Endpoints marked 🔒 req
 | Method | Route | Notes |
 |---|---|---|
 | GET | `/profile-links` | Only `visible: true`, ordered |
+| GET | `/admin/profile-links` | 🔒👑 All profile links, including hidden links, ordered by `sort_order` |
 | PATCH | `/admin/profile-links` | 🔒👑 |
 | GET | `/settings/public` | Only the safe-to-expose subset (contact info, next available start date) — **never** exposes full bank account details |
 | PATCH | `/admin/settings` | 🔒👑 Invalidates the Redis cache on save |
