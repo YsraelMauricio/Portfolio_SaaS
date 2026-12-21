@@ -1,6 +1,7 @@
 use std::{env, net::SocketAddr, time::Duration};
 
 use portfolio_saas::{AppState, build_router};
+use redis::Client as RedisClient;
 use sqlx::postgres::PgPoolOptions;
 use tokio::{signal, time::interval};
 use tracing::info;
@@ -44,9 +45,13 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .acquire_timeout(Duration::from_secs(3))
         .connect(&database_url)
         .await?;
+    sqlx::migrate!().run(&pool).await?;
+    let redis = RedisClient::open(redis_url()?)?
+        .get_connection_manager()
+        .await?;
     let frontend_url =
         env::var("FRONTEND_URL").unwrap_or_else(|_| "http://localhost:3000".to_owned());
-    let state = AppState::new(pool, &frontend_url)?;
+    let state = AppState::new(pool, &frontend_url)?.with_rate_limiter(redis);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!(address = %bind, "Portfolio_SaaS API listening");
     axum::serve(listener, build_router(state))
@@ -85,6 +90,23 @@ fn database_url() -> Result<String, Box<dyn std::error::Error>> {
         .map_err(|_| "invalid database username")?;
     url.set_password(Some(&password))
         .map_err(|_| "invalid database password")?;
+    Ok(url.to_string())
+}
+
+fn redis_url() -> Result<String, Box<dyn std::error::Error>> {
+    if let Ok(url) = env::var("REDIS_URL")
+        && !url.is_empty()
+    {
+        return Ok(url);
+    }
+    let host = env::var("REDIS_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    let port = env::var("REDIS_PORT").unwrap_or_else(|_| "6379".to_owned());
+    let password = env::var("REDIS_PASSWORD").unwrap_or_default();
+    let mut url = url::Url::parse(&format!("redis://{host}:{port}/"))?;
+    if !password.is_empty() {
+        url.set_password(Some(&password))
+            .map_err(|_| "invalid Redis password")?;
+    }
     Ok(url.to_string())
 }
 

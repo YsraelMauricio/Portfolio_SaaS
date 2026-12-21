@@ -1,10 +1,12 @@
 mod errors;
+mod quotes;
 
 use axum::{
     Json, Router,
     http::{HeaderName, Method, header},
     routing::get,
 };
+use redis::aio::ConnectionManager;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower_http::{
@@ -18,8 +20,9 @@ pub use errors::ApiError;
 
 #[derive(Clone)]
 pub struct AppState {
-    db: PgPool,
-    frontend_origin: String,
+    pub(crate) db: PgPool,
+    pub(crate) frontend_origin: String,
+    pub(crate) redis: Option<ConnectionManager>,
 }
 
 impl AppState {
@@ -33,7 +36,13 @@ impl AppState {
         Ok(Self {
             db,
             frontend_origin: origin,
+            redis: None,
         })
+    }
+
+    pub fn with_rate_limiter(mut self, redis: ConnectionManager) -> Self {
+        self.redis = Some(redis);
+        self
     }
 }
 
@@ -60,6 +69,18 @@ pub fn build_router(state: AppState) -> Router {
         ]));
 
     Router::new()
+        .nest(
+            "/api/v1",
+            Router::new()
+                .route("/quotes/categories", get(quotes::categories))
+                .route("/quotes/product-types", get(quotes::product_types))
+                .route("/quotes/modifiers", get(quotes::modifiers))
+                .route("/quotes/calculate", axum::routing::post(quotes::calculate))
+                .route(
+                    "/quotes/next-available-start-date",
+                    get(quotes::next_available_start_date),
+                ),
+        )
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
         .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))

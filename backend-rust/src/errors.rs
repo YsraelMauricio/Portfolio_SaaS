@@ -12,6 +12,7 @@ pub enum ApiError {
     Forbidden(String),
     NotFound(String),
     Conflict(String),
+    TooManyRequests,
     Unavailable(&'static str),
     Internal,
 }
@@ -29,6 +30,10 @@ impl IntoResponse for ApiError {
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
+            Self::TooManyRequests => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many quote calculations. Please wait a minute and try again.".to_owned(),
+            ),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.to_owned()),
             Self::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
