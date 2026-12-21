@@ -2,8 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { useRouter } from 'next/navigation';
-import { Link } from '@/i18n/navigation';
+import { Link, useRouter } from '@/i18n/navigation';
 import { login } from '@/app/lib/api';
 
 export default function LoginPage() {
@@ -19,8 +18,8 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      await login(email, password);
-      router.push('/dashboard');
+      const user = await login(email, password);
+      router.push(user.roles?.includes('admin') ? '/admin' : '/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : t('loginError'));
     } finally {

@@ -2,26 +2,38 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { fetchApiWithAuth, fetchApi } from '@/app/lib/api';
-import type { PortfolioProject } from '@/app/types/content';
+import { fetchApiWithAuth } from '@/app/lib/api';
+
+type PortfolioTranslation = { locale: 'en' | 'es'; title: string; description: string; key_result: string | null };
+type AdminPortfolioProject = {
+  id: number;
+  slug: string;
+  sort_order: number;
+  technologies: string[];
+  is_this_platform: boolean;
+  demo_url: string | null;
+  repo_url: string | null;
+  deleted_at?: string | null;
+  translations: PortfolioTranslation[];
+};
 
 export default function AdminPortfolioPage() {
   const t = useTranslations('Admin');
 
-  const [projects, setProjects] = useState<PortfolioProject[]>([]);
+  const [projects, setProjects] = useState<AdminPortfolioProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [editingProject, setEditingProject] = useState<PortfolioProject | null>(null);
+  const [editingProject, setEditingProject] = useState<AdminPortfolioProject | null>(null);
   const [saving, setSaving] = useState(false);
   const [activeTab, setActiveTab] = useState<'en' | 'es'>('en');
 
   const [formData, setFormData] = useState({
-    en: { title: '', description: '', key_results: '', slug: '' },
-    es: { title: '', description: '', key_results: '', slug: '' },
+    en: { title: '', description: '', key_result: '', slug: '' },
+    es: { title: '', description: '', key_result: '', slug: '' },
     technologies: '',
-    live_url: '',
-    source_url: '',
+    demo_url: '',
+    repo_url: '',
     sort_order: 0,
     is_this_platform: false,
     featured_image: null as File | null,
@@ -30,7 +42,7 @@ export default function AdminPortfolioPage() {
   const loadProjects = async () => {
     setLoading(true);
     try {
-      const res = await fetchApi<PortfolioProject[]>('/portfolio');
+      const res = await fetchApiWithAuth<AdminPortfolioProject[]>('/admin/portfolio');
       setProjects(res.data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load projects');
@@ -44,7 +56,7 @@ export default function AdminPortfolioPage() {
     (async () => {
       setLoading(true);
       try {
-        const res = await fetchApi<PortfolioProject[]>('/portfolio');
+        const res = await fetchApiWithAuth<AdminPortfolioProject[]>('/admin/portfolio');
         if (!cancelled) setProjects(res.data);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load projects');
@@ -55,14 +67,16 @@ export default function AdminPortfolioPage() {
     return () => { cancelled = true; };
   }, []);
 
-  const handleEdit = (project: PortfolioProject) => {
+  const handleEdit = (project: AdminPortfolioProject) => {
+    const en = project.translations.find((translation) => translation.locale === 'en');
+    const es = project.translations.find((translation) => translation.locale === 'es');
     setEditingProject(project);
     setFormData({
-      en: { title: project.title, description: project.description, key_results: project.key_results, slug: project.slug },
-      es: { title: '', description: '', key_results: '', slug: '' },
+      en: { title: en?.title ?? '', description: en?.description ?? '', key_result: en?.key_result ?? '', slug: project.slug },
+      es: { title: es?.title ?? '', description: es?.description ?? '', key_result: es?.key_result ?? '', slug: project.slug },
       technologies: (project.technologies || []).join(', '),
-      live_url: project.live_url || '',
-      source_url: project.source_url || '',
+      demo_url: project.demo_url || '',
+      repo_url: project.repo_url || '',
       sort_order: project.sort_order,
       is_this_platform: project.is_this_platform,
       featured_image: null,
@@ -74,11 +88,11 @@ export default function AdminPortfolioPage() {
   const handleCreateNew = () => {
     setEditingProject(null);
     setFormData({
-      en: { title: '', description: '', key_results: '', slug: '' },
-      es: { title: '', description: '', key_results: '', slug: '' },
+      en: { title: '', description: '', key_result: '', slug: '' },
+      es: { title: '', description: '', key_result: '', slug: '' },
       technologies: '',
-      live_url: '',
-      source_url: '',
+      demo_url: '',
+      repo_url: '',
       sort_order: 0,
       is_this_platform: false,
       featured_image: null,
@@ -89,53 +103,69 @@ export default function AdminPortfolioPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (['en', 'es'].some((locale) => {
+      const translation = formData[locale as 'en' | 'es'];
+      return !translation.title.trim() || !translation.description.trim();
+    })) {
+      setError(t('portfolioTranslationsRequired'));
+      return;
+    }
     setSaving(true);
     setError(null);
 
     try {
       const technologies = formData.technologies.split(',').map((t) => t.trim()).filter(Boolean);
-      const payload: Record<string, unknown> = {
-        translations: {
-          en: formData.en,
-          es: formData.es,
-        },
+      const payload = {
+        slug: formData.en.slug.trim(),
+        translations: (['en', 'es'] as const).map((locale) => ({
+          locale,
+          title: formData[locale].title.trim(),
+          description: formData[locale].description.trim(),
+          key_result: formData[locale].key_result.trim() || null,
+        })),
         technologies,
-        live_url: formData.live_url || null,
-        source_url: formData.source_url || null,
+        demo_url: formData.demo_url || null,
+        repo_url: formData.repo_url || null,
         sort_order: formData.sort_order,
         is_this_platform: formData.is_this_platform,
-        is_published: true,
       };
 
-      if (editingProject) {
-        await fetchApiWithAuth(`/admin/portfolio/${editingProject.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-      } else {
+      const endpoint = editingProject ? `/admin/portfolio/${editingProject.id}` : '/admin/portfolio';
+      const method = editingProject ? 'PATCH' : 'POST';
+      if (formData.featured_image) {
         const formPayload = new FormData();
-        formPayload.append('translations', JSON.stringify(payload.translations));
-        formPayload.append('technologies', JSON.stringify(technologies));
-        formPayload.append('live_url', payload.live_url as string);
-        formPayload.append('source_url', payload.source_url as string);
+        formPayload.append('slug', payload.slug);
+        payload.technologies.forEach((technology) => formPayload.append('technologies[]', technology));
+        formPayload.append('demo_url', payload.demo_url ?? '');
+        formPayload.append('repo_url', payload.repo_url ?? '');
         formPayload.append('sort_order', String(payload.sort_order));
         formPayload.append('is_this_platform', payload.is_this_platform ? '1' : '0');
-        formPayload.append('is_published', '1');
-        if (formData.featured_image) {
-          formPayload.append('featured_image', formData.featured_image);
-        }
-        await fetchApiWithAuth('/admin/portfolio', {
-          method: 'POST',
-          body: formPayload as unknown as BodyInit,
-          headers: {} as Record<string, string>,
-        } as RequestInit);
+        payload.translations.forEach((translation, index) => {
+          Object.entries(translation).forEach(([key, value]) => {
+            if (value !== null) formPayload.append(`translations[${index}][${key}]`, value);
+          });
+        });
+        formPayload.append('featured_image', formData.featured_image);
+        await fetchApiWithAuth(endpoint, { method, body: formPayload });
+      } else {
+        await fetchApiWithAuth(endpoint, { method, body: JSON.stringify(payload) });
       }
       setShowForm(false);
-      loadProjects();
+      await loadProjects();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save project');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const deleteProject = async (project: AdminPortfolioProject) => {
+    if (!window.confirm(t('deletePortfolioConfirm'))) return;
+    try {
+      await fetchApiWithAuth(`/admin/portfolio/${project.id}`, { method: 'DELETE' });
+      await loadProjects();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to delete project');
     }
   };
 
@@ -234,8 +264,8 @@ export default function AdminPortfolioPage() {
                 </label>
                 <textarea
                   rows={6}
-                  value={formData[activeTab].key_results}
-                  onChange={(e) => setFormData((prev) => ({ ...prev, [activeTab]: { ...prev[activeTab], key_results: e.target.value } }))}
+                  value={formData[activeTab].key_result}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, [activeTab]: { ...prev[activeTab], key_result: e.target.value } }))}
                   className="w-full px-3 py-2 rounded-lg border border-[var(--glass-border)] glass-card--light text-sm text-text placeholder-text-muted focus:ring-2 focus:ring-primary focus:border-transparent font-mono"
                   placeholder="Optional: HTML content describing key results"
                 />
@@ -272,8 +302,8 @@ export default function AdminPortfolioPage() {
                   </label>
                   <input
                     type="url"
-                    value={formData.live_url}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, live_url: e.target.value }))}
+                    value={formData.demo_url}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, demo_url: e.target.value }))}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--glass-border)] glass-card--light text-sm text-text placeholder-text-muted focus:ring-2 focus:ring-primary focus:border-transparent"
                     placeholder="https://..."
                   />
@@ -284,8 +314,8 @@ export default function AdminPortfolioPage() {
                   </label>
                   <input
                     type="url"
-                    value={formData.source_url}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, source_url: e.target.value }))}
+                    value={formData.repo_url}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, repo_url: e.target.value }))}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--glass-border)] glass-card--light text-sm text-text placeholder-text-muted focus:ring-2 focus:ring-primary focus:border-transparent"
                     placeholder="https://github.com/..."
                   />
@@ -359,12 +389,12 @@ export default function AdminPortfolioPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--glass-border)]">
-                {projects
+                {[...projects]
                   .sort((a, b) => a.sort_order - b.sort_order)
                   .map((project) => (
                     <tr key={project.id} className="hover:bg-text-muted/5 motion-safe:transition-colors">
                       <td className="p-4 text-sm font-medium text-text">
-                        {project.title}
+                        {project.translations.find((translation) => translation.locale === 'en')?.title ?? project.translations[0]?.title ?? project.slug}
                       </td>
                       <td className="p-4">
                         <div className="flex flex-wrap gap-1">
@@ -387,6 +417,7 @@ export default function AdminPortfolioPage() {
                         )}
                       </td>
                       <td className="p-4 text-right">
+                        {project.deleted_at && <span className="mr-2 text-xs text-text-muted">{t('deleted')}</span>}
                         <button
                           type="button"
                           onClick={() => handleEdit(project)}
@@ -394,6 +425,7 @@ export default function AdminPortfolioPage() {
                         >
                           Edit
                         </button>
+                        {!project.deleted_at && <button type="button" onClick={() => deleteProject(project)} className="ml-2 px-3 py-1.5 text-xs font-medium text-red-600 bg-red-500/10 rounded-lg">{t('delete')}</button>}
                       </td>
                     </tr>
                   ))}

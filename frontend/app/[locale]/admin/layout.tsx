@@ -29,10 +29,16 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   useEffect(() => {
     fetchApiWithAuth<User>('/auth/user')
-      .then((res) => setUser(res.data))
+      .then((res) => {
+        if (!res.data.roles?.includes('admin')) {
+          router.replace('/dashboard');
+          return;
+        }
+        setUser(res.data);
+      })
       .catch(() => {
         clearAuthToken();
-        router.push('/login');
+        router.replace('/login');
       })
       .finally(() => setLoading(false));
   }, [router]);
@@ -40,7 +46,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const handleLogout = () => {
     fetchApiWithAuth('/auth/logout', { method: 'POST' }).catch(() => {});
     clearAuthToken();
-    router.push('/');
+    router.replace('/');
   };
 
   if (loading) {

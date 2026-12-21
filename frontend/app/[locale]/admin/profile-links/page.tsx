@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { fetchApiWithAuth, fetchApi } from '@/app/lib/api';
+import { useTranslations } from 'next-intl';
+import { fetchApiWithAuth } from '@/app/lib/api';
 import type { ProfileLink } from '@/app/types/dashboard';
 
 export default function AdminProfileLinksPage() {
+  const t = useTranslations('Admin');
   const [links, setLinks] = useState<ProfileLink[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -14,15 +16,15 @@ export default function AdminProfileLinksPage() {
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetchApi<ProfileLink[]>('/profile-links');
+        const res = await fetchApiWithAuth<ProfileLink[]>('/admin/profile-links');
         setLinks(res.data);
-      } catch {
-        setLinks([]);
+      } catch (requestError) {
+        setError(requestError instanceof Error ? requestError.message : t('failedToLoadProfileLinks'));
       } finally {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [t]);
 
   const handleToggleVisibility = (id: number) => {
     setLinks((prev) =>
@@ -55,7 +57,7 @@ export default function AdminProfileLinksPage() {
         method: 'PATCH',
         body: JSON.stringify(payload),
       });
-      setSuccess('Profile links updated successfully.');
+      setSuccess(t('linksUpdated'));
       setTimeout(() => setSuccess(null), 3000);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to update profile links');
@@ -74,9 +76,9 @@ export default function AdminProfileLinksPage() {
 
   return (
     <div>
-      <h1 className="text-3xl font-bold text-text font-display">Profile Links</h1>
+      <h1 className="text-3xl font-bold text-text font-display">{t('profileLinks')}</h1>
       <p className="mt-2 text-text-muted">
-        Manage the profile links displayed on your public profile.
+        {t('profileLinksDesc')}
       </p>
 
       {error && (
@@ -94,16 +96,16 @@ export default function AdminProfileLinksPage() {
       <div className="mt-8 glass-card--light overflow-hidden">
         {links.length === 0 ? (
           <div className="p-8 text-center text-sm text-text-muted">
-            No profile links found. Add links directly in the database.
+            {t('noLinks')}
           </div>
         ) : (
           <table className="w-full">
             <thead>
               <tr className="border-b border-[var(--glass-border)] bg-text-muted/10">
-                <th className="text-left p-4 text-xs font-medium text-text-muted uppercase tracking-wide">Key</th>
-                <th className="text-left p-4 text-xs font-medium text-text-muted uppercase tracking-wide">URL</th>
-                <th className="text-center p-4 text-xs font-medium text-text-muted uppercase tracking-wide">Visible</th>
-                <th className="text-center p-4 text-xs font-medium text-text-muted uppercase tracking-wide">Order</th>
+                <th className="text-left p-4 text-xs font-medium text-text-muted uppercase tracking-wide">{t('key')}</th>
+                <th className="text-left p-4 text-xs font-medium text-text-muted uppercase tracking-wide">{t('url')}</th>
+                <th className="text-center p-4 text-xs font-medium text-text-muted uppercase tracking-wide">{t('visible')}</th>
+                <th className="text-center p-4 text-xs font-medium text-text-muted uppercase tracking-wide">{t('order')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--glass-border)]">
@@ -115,7 +117,9 @@ export default function AdminProfileLinksPage() {
                     </code>
                   </td>
                   <td className="p-4">
+                    <label className="sr-only" htmlFor={`profile-link-${link.id}`}>{t('editProfileLinkUrl', { key: link.key })}</label>
                     <input
+                      id={`profile-link-${link.id}`}
                       type="url"
                       value={link.url}
                       onChange={(e) => handleUpdateUrl(link.id, e.target.value)}
@@ -126,13 +130,15 @@ export default function AdminProfileLinksPage() {
                     <button
                       type="button"
                       onClick={() => handleToggleVisibility(link.id)}
+                      aria-pressed={link.visible}
+                      aria-label={t('toggleProfileLinkVisibility', { key: link.key })}
                       className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium motion-safe:transition-colors ${
                         link.visible
                           ? 'bg-secondary/20 text-secondary'
                           : 'bg-text-muted/20 text-text-muted'
                       }`}
                     >
-                      {link.visible ? 'Visible' : 'Hidden'}
+                      {link.visible ? t('visible') : t('hidden')}
                     </button>
                   </td>
                   <td className="p-4 text-center text-sm text-text-muted">
@@ -153,7 +159,7 @@ export default function AdminProfileLinksPage() {
             disabled={saving}
             className="px-6 py-2.5 text-sm font-medium bg-primary text-white rounded-lg hover:bg-primary/90 disabled:opacity-50 motion-safe:transition-colors"
           >
-            {saving ? 'Saving...' : 'Save Changes'}
+            {saving ? t('saving') : t('saveChanges')}
           </button>
         </div>
       )}

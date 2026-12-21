@@ -2,13 +2,23 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { fetchApiWithAuth, fetchApi } from '@/app/lib/api';
-import type { Testimonial } from '@/app/types/content';
+import { fetchApiWithAuth } from '@/app/lib/api';
+
+type AdminTestimonial = {
+  id: number;
+  client_name: string;
+  company_role: string | null;
+  content: string;
+  rating: number | null;
+  project_id: number | null;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+};
 
 export default function AdminTestimonialsPage() {
   const t = useTranslations('Admin');
 
-  const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
+  const [testimonials, setTestimonials] = useState<AdminTestimonial[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('all');
@@ -16,7 +26,7 @@ export default function AdminTestimonialsPage() {
   const loadTestimonials = async () => {
     setLoading(true);
     try {
-      const res = await fetchApi<Testimonial[]>('/testimonials');
+      const res = await fetchApiWithAuth<AdminTestimonial[]>('/admin/testimonials');
       setTestimonials(res.data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load testimonials');
@@ -30,7 +40,7 @@ export default function AdminTestimonialsPage() {
     (async () => {
       setLoading(true);
       try {
-        const res = await fetchApi<Testimonial[]>('/testimonials');
+        const res = await fetchApiWithAuth<AdminTestimonial[]>('/admin/testimonials');
         if (!cancelled) setTestimonials(res.data);
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load testimonials');
@@ -61,9 +71,7 @@ export default function AdminTestimonialsPage() {
 
   const filtered = testimonials.filter((t) => {
     if (statusFilter === 'all') return true;
-    if (statusFilter === 'pending') return !t.is_approved;
-    if (statusFilter === 'approved') return t.is_approved;
-    return false;
+    return t.status === statusFilter;
   });
 
   return (
@@ -80,7 +88,7 @@ export default function AdminTestimonialsPage() {
 
       {/* Status filter */}
       <div className="mt-6 flex gap-2">
-        {(['all', 'pending', 'approved'] as const).map((filter) => (
+        {(['all', 'pending', 'approved', 'rejected'] as const).map((filter) => (
           <button
             key={filter}
             type="button"
@@ -91,7 +99,7 @@ export default function AdminTestimonialsPage() {
                 : 'glass-card--light text-text-muted hover:border-primary/30'
             }`}
           >
-            {filter === 'all' ? 'All' : filter === 'pending' ? `Pending (${testimonials.filter((t) => !t.is_approved).length})` : 'Approved'}
+            {filter === 'all' ? t('testimonialAll') : filter === 'pending' ? t('testimonialPending', { count: testimonials.filter((item) => item.status === 'pending').length }) : filter === 'approved' ? t('testimonialApproved') : t('testimonialRejected')}
           </button>
         ))}
       </div>
@@ -119,11 +127,11 @@ export default function AdminTestimonialsPage() {
                   <div className="flex-1">
                     <div className="flex items-center gap-3">
                       <p className="font-semibold text-text">
-                        {testimonial.author_name}
+                        {testimonial.client_name}
                       </p>
-                      {testimonial.role && (
+                      {testimonial.company_role && (
                         <span className="text-sm text-text-muted">
-                          {testimonial.role}
+                          {testimonial.company_role}
                         </span>
                       )}
                     </div>
@@ -135,10 +143,12 @@ export default function AdminTestimonialsPage() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2 ml-4">
-                    {testimonial.is_approved ? (
+                    {testimonial.status === 'approved' ? (
                       <span className="inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-secondary/20 text-secondary">
                         Approved
                       </span>
+                    ) : testimonial.status === 'rejected' ? (
+                      <span className="inline-flex items-center px-3 py-1.5 rounded-full text-xs font-medium bg-red-500/10 text-red-600">{t('testimonialRejected')}</span>
                     ) : (
                       <>
                         <button

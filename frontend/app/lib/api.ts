@@ -46,11 +46,12 @@ export async function fetchApi<T>(
   endpoint: string,
   options?: RequestInit,
 ): Promise<ApiResponse<T>> {
+  const isFormData = typeof FormData !== 'undefined' && options?.body instanceof FormData;
   const res = await fetch(`${API_BASE}${endpoint}`, {
     credentials: 'include',
     ...options,
     headers: {
-      'Content-Type': 'application/json',
+      ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
       Accept: 'application/json',
       ...(options?.headers || {}),
     },
@@ -85,12 +86,13 @@ export async function fetchApiWithAuth<T>(
 /**
  * Login/logout no longer manage a stored token — the cookie IS the session.
  */
-export async function login(email: string, password: string): Promise<void> {
+export async function login(email: string, password: string): Promise<{ roles?: string[] }> {
   await ensureCsrfCookie();
-  await fetchApiWithAuth('/auth/login', {
+  const response = await fetchApiWithAuth<{ token?: string; user: { roles?: string[] } }>('/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
   });
+  return response.data.user;
 }
 
 export async function register(data: {

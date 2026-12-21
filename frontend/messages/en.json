@@ -4,7 +4,6 @@
     "description": "Full-stack software development, AI solutions, and technical consulting. Web, mobile, and desktop applications.",
     "brand": "Ysrael Mauricio"
   },
-
   "Common": {
     "loading": "Loading...",
     "error": "An error occurred",
@@ -42,7 +41,6 @@
     "confirmDelete": "Are you sure you want to delete this? This action cannot be undone.",
     "noData": "No data available."
   },
-
   "Navigation": {
     "brandName": "Ysrael Mauricio",
     "home": "Home",
@@ -62,7 +60,6 @@
     "english": "English",
     "spanish": "Spanish"
   },
-
   "Home": {
     "title": "Portfolio SaaS",
     "subtitle": "Professional software development services",
@@ -102,14 +99,12 @@
     "recentBlogTitle": "Latest from Our Blog",
     "viewAllPosts": "View all posts"
   },
-
   "Footer": {
     "rights": "All rights reserved.",
     "privacyPolicy": "Privacy Policy",
     "termsOfService": "Terms of Service",
     "contactUs": "Contact Us"
   },
-
   "Auth": {
     "loginTitle": "Sign in",
     "registerTitle": "Create an account",
@@ -141,7 +136,6 @@
     "twoFactorSubmit": "Verify",
     "twoFactorInfo": "Enter the code from your authenticator app."
   },
-
   "Dashboard": {
     "title": "Dashboard",
     "welcomeBack": "Welcome back! Here is an overview of your account.",
@@ -198,7 +192,6 @@
     "statusDelivered": "Delivered",
     "statusCancelled": "Cancelled"
   },
-
   "Admin": {
     "title": "Admin Panel",
     "overview": "Overview",
@@ -225,7 +218,7 @@
     "paymentsDesc": "View payments, confirm bank transfers",
     "biDashboardDesc": "Business metrics, recalibration data, and insights",
     "settingsDesc": "Manage site-wide configuration",
-    "deletedUsersDesc": "View users within the retention window",
+    "deletedUsersDesc": "Users that have been soft-deleted and are still within the retention window. These users will be automatically anonymized after the retention period expires.",
     "allStatuses": "All Statuses",
     "markAs": "Mark as {status}",
     "pauseClock": "Pause Clock ({days})",
@@ -263,7 +256,6 @@
     "uploadCVDesc": "Upload a PDF file. The existing CV will be replaced.",
     "clickToSelect": "Click to select a PDF file",
     "cvUploaded": "CV uploaded successfully.",
-    "profileLinks": "Profile Links",
     "profileLinksDesc": "Manage the profile links displayed on your public profile.",
     "key": "Key",
     "url": "URL",
@@ -273,8 +265,6 @@
     "noLinks": "No profile links found. Add links directly in the database.",
     "saveChanges": "Save Changes",
     "linksUpdated": "Profile links updated successfully.",
-    "deletedUsers": "Deleted Users",
-    "deletedUsersDesc": "Users that have been soft-deleted and are still within the retention window. These users will be automatically anonymized after the retention period expires.",
     "noDeletedUsers": "No users in the retention window.",
     "exitReason": "Exit Reason",
     "notProvided": "Not provided",
@@ -285,14 +275,32 @@
     "enterProjectId": "Enter project ID",
     "noProjects": "No projects yet.",
     "projectNumber": "Project #{id}",
-    "contracts": "Contracts",
     "actions": "Actions",
     "statusSubmitted": "Submitted",
     "statusInDevelopment": "In Development",
     "statusDelivered": "Delivered",
-    "statusCancelled": "Cancelled"
+    "statusCancelled": "Cancelled",
+    "blogTranslationsRequired": "Add a title, summary, and content in both English and Spanish.",
+    "blogPillarRequired": "Choose a topic before saving.",
+    "blogStatus": "Publication status",
+    "draft": "Draft",
+    "published": "Published",
+    "commentsCount": "Comments ({count})",
+    "noPendingComments": "No pending comments.",
+    "anonymous": "Anonymous",
+    "deleteBlogPostConfirm": "Delete this post? It will be moved to the trash.",
+    "portfolioTranslationsRequired": "Add a title and description in both English and Spanish.",
+    "deletePortfolioConfirm": "Delete this project? It will be moved to the trash.",
+    "deleted": "Deleted",
+    "failedToLoadProfileLinks": "Could not load profile links.",
+    "editProfileLinkUrl": "Edit {key} URL",
+    "toggleProfileLinkVisibility": "Toggle visibility for {key}",
+    " testimonialAll": "All",
+    "testimonialAll": "All",
+    "testimonialPending": "Pending ({count})",
+    "testimonialApproved": "Approved",
+    "testimonialRejected": "Rejected"
   },
-
   "QuoteWizard": {
     "title": "Get a Quote",
     "subtitle": "Configure your project, choose options, and get an instant price and timeline estimate.",
@@ -323,7 +331,6 @@
     "calculating": "Calculating...",
     "selectFirst": "Please select a category and product type to see pricing."
   },
-
   "Blog": {
     "title": "Blog",
     "subtitle": "Insights, tutorials, and updates from our team.",
@@ -342,7 +349,6 @@
     "backToBlog": "← Back to Blog",
     "featuredImage": "Featured Image"
   },
-
   "Portfolio": {
     "title": "Portfolio",
     "subtitle": "A selection of projects we've built.",
@@ -360,7 +366,6 @@
     "thisPlatform": "This Platform",
     "thisPlatformBadge": "This very platform is built with our own SaaS!"
   },
-
   "Testimonials": {
     "title": "Testimonials",
     "subtitle": "What our clients say about working with us.",
@@ -377,7 +382,6 @@
     "approve": "Approve",
     "reject": "Reject"
   },
-
   "Contract": {
     "title": "Contract #{id}",
     "generated": "Generated",
@@ -396,7 +400,6 @@
     "statusSigned": "Signed",
     "statusCancelled": "Cancelled"
   },
-
   "Project": {
     "detailTitle": "Project #{id}",
     "status": "Status",
@@ -408,7 +411,6 @@
     "milestones": "Milestones",
     "noMilestones": "No milestones defined yet."
   },
-
   "Payment": {
     "title": "Payments",
     "subtitle": "Manage payments and confirm bank transfers.",
@@ -417,7 +419,6 @@
     "methodPayPal": "PayPal",
     "methodBankTransfer": "Bank Transfer"
   },
-
   "BIDashboard": {
     "title": "Business Intelligence Dashboard",
     "subtitle": "Key metrics, project distribution, and recalibration data for quarterly feedback.",
@@ -438,7 +439,6 @@
     "actualDelivery": "Actual Delivery",
     "deviationDays": "Deviation (days)"
   },
-
   "Chatbot": {
     "chat": {
       "title": "Chat with Índigo",
@@ -476,7 +476,6 @@
     },
     "close_stale": "This conversation has been closed due to inactivity. Start a new chat if you need help."
   },
-
   "Services": {
     "title": "Services",
     "subtitle": "Custom software solutions tailored to your needs, from web to desktop.",
@@ -490,7 +489,6 @@
     "maintenanceDesc": "Ongoing maintenance, updates, and technical support for your existing software.",
     "cta": "Get a Quote"
   },
-
   "About": {
     "title": "About Me",
     "subtitle": "Software developer passionate about building great digital experiences.",
@@ -500,7 +498,6 @@
     "connect": "Let's Connect",
     "cta": "Get a Quote"
   },
-
   "Maintenance": {
     "title": "Maintenance Plans",
     "subtitle": "Keep your software running smoothly with our maintenance and support plans.",
@@ -514,24 +511,25 @@
     "enterpriseDesc": "Full-service maintenance for critical systems.",
     "subscribe": "Subscribe",
     "loginRequired": "Please log in to subscribe",
-    "features": ["Security updates", "Bug fixes", "Priority support", "Performance monitoring"]
+    "features": [
+      "Security updates",
+      "Bug fixes",
+      "Priority support",
+      "Performance monitoring"
+    ]
   },
-
   "Privacy": {
     "title": "Privacy Policy",
     "content": "Your privacy is important to us. This policy outlines how we collect, use, and protect your personal information..."
   },
-
   "Terms": {
     "title": "Terms of Service",
     "content": "By using our services, you agree to these terms. Please read them carefully..."
   },
-
   "Cookies": {
     "title": "Cookie Policy",
     "content": "We use cookies to enhance your browsing experience and analyze site traffic..."
   },
-
   "Legal": {
     "title": "Legal Notice",
     "content": "This legal notice governs the use of the website ysraelmauricio.com..."

@@ -1,17 +1,34 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { fetchApiWithAuth, fetchApi } from '@/app/lib/api';
-import type { BlogPost, BlogComment } from '@/app/types/content';
+import { fetchApiWithAuth } from '@/app/lib/api';
 
-const PILLAR_OPTIONS = ['', 'technology', 'business', 'design', 'devops'];
+type BlogTranslation = { locale: 'en' | 'es'; title: string; summary: string; content: string };
+type AdminBlogPost = {
+  id: number;
+  slug: string;
+  pillar: string | null;
+  status: 'draft' | 'published';
+  published_at: string | null;
+  translations: BlogTranslation[];
+  deleted_at?: string | null;
+};
+type AdminBlogComment = {
+  id: number;
+  blog_post_id: number;
+  status: 'pending' | 'approved' | 'rejected';
+  content: string;
+  created_at: string;
+  user?: { name: string } | null;
+};
+const PILLAR_OPTIONS = ['', 'case_study', 'educational', 'applied_ai', 'tutorial'];
 
 const PILLAR_LABEL: Record<string, string> = {
-  technology: 'Technology',
-  business: 'Business',
-  design: 'Design',
-  devops: 'DevOps',
+  case_study: 'Case study',
+  educational: 'Educational',
+  applied_ai: 'Applied AI',
+  tutorial: 'Tutorial',
 };
 
 const STATUS_BADGE: Record<string, string> = {
@@ -22,12 +39,12 @@ const STATUS_BADGE: Record<string, string> = {
 export default function AdminBlogPage() {
   const t = useTranslations('Admin');
 
-  const [posts, setPosts] = useState<BlogPost[]>([]);
-  const [comments, setComments] = useState<BlogComment[]>([]);
+  const [posts, setPosts] = useState<AdminBlogPost[]>([]);
+  const [comments, setComments] = useState<AdminBlogComment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
-  const [editingPost, setEditingPost] = useState<BlogPost | null>(null);
+  const [editingPost, setEditingPost] = useState<AdminBlogPost | null>(null);
   const [saving, setSaving] = useState(false);
   const [activeTab, setActiveTab] = useState<'en' | 'es'>('en');
   const [commentTab, setCommentTab] = useState(false);
@@ -37,79 +54,42 @@ export default function AdminBlogPage() {
     en: { title: '', summary: '', content: '', slug: '' },
     es: { title: '', summary: '', content: '', slug: '' },
     pillar: '',
+    status: 'draft' as 'draft' | 'published',
     featured_image: null as File | null,
   });
 
-  const loadPosts = async () => {
-    setLoading(true);
+  const loadData = useCallback(async (showLoading = true) => {
+    if (showLoading) {
+      setLoading(true);
+      setError(null);
+    }
     try {
-      const res = await fetchApi<BlogPost[]>('/blog/posts?per_page=100');
-      setPosts(res.data);
+      const [postsResponse, commentsResponse] = await Promise.all([
+        fetchApiWithAuth<AdminBlogPost[]>('/admin/blog/posts?per_page=100'),
+        fetchApiWithAuth<AdminBlogComment[]>('/admin/blog/comments?status=pending&per_page=100'),
+      ]);
+      setPosts(postsResponse.data);
+      setComments(commentsResponse.data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load posts');
     } finally {
       setLoading(false);
     }
-  };
-
-  const loadComments = async () => {
-    try {
-      // Load comments from all posts — we'll aggregate
-      const postsRes = await fetchApi<BlogPost[]>('/blog/posts?per_page=100');
-      const allComments: BlogComment[] = [];
-      for (const post of postsRes.data) {
-        try {
-          const res = await fetchApi<BlogComment[]>(`/blog/posts/${post.id}/comments`);
-          allComments.push(...res.data);
-        } catch {
-          // Skip posts that fail
-        }
-      }
-      setComments(allComments);
-    } catch {
-      // Silently fail
-    }
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      try {
-        const res = await fetchApi<BlogPost[]>('/blog/posts?per_page=100');
-        if (!cancelled) setPosts(res.data);
-      } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load posts');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    (async () => {
-      try {
-        const postsRes = await fetchApi<BlogPost[]>('/blog/posts?per_page=100');
-        const allComments: BlogComment[] = [];
-        for (const post of postsRes.data) {
-          try {
-            const res = await fetchApi<BlogComment[]>(`/blog/posts/${post.id}/comments`);
-            allComments.push(...res.data);
-          } catch {
-            // Skip posts that fail
-          }
-        }
-        if (!cancelled) setComments(allComments);
-      } catch {
-        // Silently fail
-      }
-    })();
-    return () => { cancelled = true; };
   }, []);
 
-  const handleEdit = (post: BlogPost) => {
+  useEffect(() => {
+    void Promise.resolve().then(() => loadData(false));
+  }, [loadData]);
+
+  const handleEdit = (post: AdminBlogPost) => {
+    const en = post.translations.find((item) => item.locale === 'en');
+    const es = post.translations.find((item) => item.locale === 'es');
     setEditingPost(post);
     setFormData({
-      en: { title: post.title, summary: post.summary, content: post.content, slug: post.slug },
-      es: { title: '', summary: '', content: '', slug: '' },
+      en: { title: en?.title ?? '', summary: en?.summary ?? '', content: en?.content ?? '', slug: post.slug },
+      es: { title: es?.title ?? '', summary: es?.summary ?? '', content: es?.content ?? '', slug: post.slug },
       pillar: post.pillar || '',
+      status: post.status,
       featured_image: null,
     });
     setActiveTab('en');
@@ -122,6 +102,7 @@ export default function AdminBlogPage() {
       en: { title: '', summary: '', content: '', slug: '' },
       es: { title: '', summary: '', content: '', slug: '' },
       pillar: '',
+      status: 'draft',
       featured_image: null,
     });
     setActiveTab('en');
@@ -130,40 +111,50 @@ export default function AdminBlogPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (['en', 'es'].some((locale) => {
+      const translation = formData[locale as 'en' | 'es'];
+      return !translation.title.trim() || !translation.summary.trim() || !translation.content.trim();
+    })) {
+      setError(t('blogTranslationsRequired'));
+      return;
+    }
+    if (!formData.pillar) {
+      setError(t('blogPillarRequired'));
+      return;
+    }
     setSaving(true);
     setError(null);
 
     try {
-      const payload: Record<string, unknown> = {
-        translations: {
-          en: formData.en,
-          es: formData.es,
-        },
-        pillar: formData.pillar || null,
-        is_published: true,
+      const payload = {
+        slug: formData.en.slug.trim(),
+        pillar: formData.pillar,
+        status: formData.status,
+        translations: (['en', 'es'] as const).map((locale) => ({
+          locale,
+          title: formData[locale].title.trim(),
+          summary: formData[locale].summary.trim(),
+          content: formData[locale].content.trim(),
+        })),
       };
 
-      if (editingPost) {
-        await fetchApiWithAuth(`/admin/blog/posts/${editingPost.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
-      } else {
+      const endpoint = editingPost ? `/admin/blog/posts/${editingPost.id}` : '/admin/blog/posts';
+      const method = editingPost ? 'PATCH' : 'POST';
+      if (formData.featured_image) {
         const formPayload = new FormData();
-        formPayload.append('translations', JSON.stringify(payload.translations));
-        formPayload.append('pillar', payload.pillar as string);
-        formPayload.append('is_published', '1');
-        if (formData.featured_image) {
-          formPayload.append('featured_image', formData.featured_image);
-        }
-        await fetchApiWithAuth('/admin/blog/posts', {
-          method: 'POST',
-          body: formPayload as unknown as BodyInit,
-          headers: {} as Record<string, string>,
-        } as RequestInit);
+        formPayload.append('slug', payload.slug);
+        formPayload.append('pillar', payload.pillar);
+        formPayload.append('status', payload.status);
+        payload.translations.forEach((translation, index) => {
+          Object.entries(translation).forEach(([key, value]) => formPayload.append(`translations[${index}][${key}]`, value));
+        });
+        formPayload.append('featured_image', formData.featured_image);
+        await fetchApiWithAuth(endpoint, { method, body: formPayload });
+      } else {
+        await fetchApiWithAuth(endpoint, { method, body: JSON.stringify(payload) });
       }
       setShowForm(false);
-      loadPosts();
+      await loadData();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to save post');
     } finally {
@@ -171,25 +162,29 @@ export default function AdminBlogPage() {
     }
   };
 
-  const handleApproveComment = async (commentId: number) => {
+  const moderateComment = async (commentId: number, status: 'approved' | 'rejected') => {
     try {
-      await fetchApiWithAuth(`/admin/blog/comments/${commentId}/approve`, { method: 'PATCH' });
-      loadComments();
-    } catch {
-      // Silently fail
+      await fetchApiWithAuth(`/admin/blog/comments/${commentId}/moderate`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to moderate comment');
     }
   };
 
-  const handleRejectComment = async (commentId: number) => {
+  const deletePost = async (post: AdminBlogPost) => {
+    if (!window.confirm(t('deleteBlogPostConfirm'))) return;
     try {
-      await fetchApiWithAuth(`/admin/blog/comments/${commentId}/reject`, { method: 'PATCH' });
-      loadComments();
-    } catch {
-      // Silently fail
+      await fetchApiWithAuth(`/admin/blog/posts/${post.id}`, { method: 'DELETE' });
+      await loadData();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to delete post');
     }
   };
 
-  const pendingComments = comments.filter((c) => !c.is_approved);
+  const pendingComments = comments.filter((comment) => comment.status === 'pending');
 
   return (
     <div>
@@ -199,9 +194,10 @@ export default function AdminBlogPage() {
           <button
             type="button"
             onClick={() => setCommentTab(!commentTab)}
+            aria-expanded={commentTab}
             className="px-4 py-2 text-sm font-medium rounded-lg border border-[var(--glass-border)] text-text-muted hover:bg-bg/50 motion-safe:transition-colors"
           >
-            Comments ({pendingComments.length})
+            {t('commentsCount', { count: pendingComments.length })}
           </button>
           <button
             type="button"
@@ -226,27 +222,27 @@ export default function AdminBlogPage() {
             Comments ({pendingComments.length} pending)
           </h2>
           {pendingComments.length === 0 ? (
-            <p className="text-sm text-text-muted">No pending comments.</p>
+            <p className="text-sm text-text-muted">{t('noPendingComments')}</p>
           ) : (
             <div className="space-y-4">
               {pendingComments.map((comment) => (
                 <div key={comment.id} className="flex items-start justify-between border-b border-[var(--glass-border)] pb-4">
                   <div>
-                    <p className="text-sm font-medium text-text">{comment.author_name}</p>
+                    <p className="text-sm font-medium text-text">{comment.user?.name ?? t('anonymous')}</p>
                     <p className="text-sm text-text-muted mt-1">{comment.content}</p>
                     <p className="text-xs text-text-muted mt-1">{new Date(comment.created_at).toLocaleDateString()}</p>
                   </div>
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => handleApproveComment(comment.id)}
+                      onClick={() => moderateComment(comment.id, 'approved')}
                       className="px-3 py-1 text-xs font-medium bg-secondary text-white rounded-lg hover:bg-secondary/90 motion-safe:transition-colors"
                     >
                       Approve
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleRejectComment(comment.id)}
+                      onClick={() => moderateComment(comment.id, 'rejected')}
                       className="px-3 py-1 text-xs font-medium bg-red-600 text-white rounded-lg hover:bg-red-700 motion-safe:transition-colors"
                     >
                       Reject
@@ -357,7 +353,7 @@ export default function AdminBlogPage() {
                   >
                     <option value="">No Pillar</option>
                     {PILLAR_OPTIONS.filter(Boolean).map((p) => (
-                      <option key={p} value={p}>{PILLAR_LABEL[p]}</option>
+                    <option key={p} value={p}>{PILLAR_LABEL[p]}</option>
                     ))}
                   </select>
                 </div>
@@ -373,6 +369,16 @@ export default function AdminBlogPage() {
                   />
                 </div>
               </div>
+              <label htmlFor="blog-status" className="block text-sm font-medium text-text-muted mb-1">{t('blogStatus')}</label>
+              <select
+                id="blog-status"
+                value={formData.status}
+                onChange={(e) => setFormData((current) => ({ ...current, status: e.target.value as 'draft' | 'published' }))}
+                className="w-full px-3 py-2 rounded-lg border border-[var(--glass-border)] glass-card--light text-sm text-text"
+              >
+                <option value="draft">{t('draft')}</option>
+                <option value="published">{t('published')}</option>
+              </select>
               <div className="flex gap-3 justify-end pt-4">
                 <button
                   type="button"
@@ -422,7 +428,7 @@ export default function AdminBlogPage() {
                 {posts.map((post) => (
                   <tr key={post.id} className="hover:bg-text-muted/5 motion-safe:transition-colors">
                     <td className="p-4 text-sm font-medium text-text">
-                      {post.title}
+                      {post.translations.find((translation) => translation.locale === 'en')?.title ?? post.translations[0]?.title ?? post.slug}
                     </td>
                     <td className="p-4">
                       {post.pillar && (
@@ -432,8 +438,8 @@ export default function AdminBlogPage() {
                       )}
                     </td>
                     <td className="p-4">
-                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${post.is_published ? STATUS_BADGE.published : STATUS_BADGE.draft}`}>
-                        {post.is_published ? 'Published' : 'Draft'}
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${post.status === 'published' ? STATUS_BADGE.published : STATUS_BADGE.draft}`}>
+                        {post.status === 'published' ? t('published') : t('draft')}
                       </span>
                     </td>
                     <td className="p-4 text-sm text-text-muted">
@@ -447,6 +453,7 @@ export default function AdminBlogPage() {
                       >
                         Edit
                       </button>
+                      {!post.deleted_at && <button type="button" onClick={() => deletePost(post)} className="ml-2 px-3 py-1.5 text-xs font-medium text-red-600 bg-red-500/10 rounded-lg">{t('delete')}</button>}
                     </td>
                   </tr>
                 ))}
