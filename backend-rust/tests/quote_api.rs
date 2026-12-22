@@ -1250,6 +1250,129 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
     assert!(inaccessible_contract["errors"].is_array());
+    let (status, empty_maintenance_plans) = response_json(
+        &router,
+        Request::get("/api/v1/maintenance/plans")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        empty_maintenance_plans["data"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let (status, maintenance_plan) = response_json(
+        &router,
+        Request::post("/api/v1/admin/maintenance/plans")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "name": "Care plan",
+                    "description": "Monthly site maintenance",
+                    "monthly_price_usd": 40,
+                    "annual_price_usd": 400,
+                    "included_hours_month": 3,
+                    "response_time_hours": 24
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(maintenance_plan["data"]["monthly_price_usd"], 40.0);
+    let maintenance_plan_id = maintenance_plan["data"]["id"].as_i64().unwrap();
+    let (status, public_maintenance_plans) = response_json(
+        &router,
+        Request::get("/api/v1/maintenance/plans")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        public_maintenance_plans["data"].as_array().unwrap().len(),
+        1
+    );
+    let (status, subscription) = response_json(
+        &router,
+        Request::post("/api/v1/maintenance/subscribe")
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .header("x-xsrf-token", &legacy_csrf)
+            .body(Body::from(
+                json!({"plan_id": maintenance_plan_id, "billing_cycle": "monthly"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(subscription["data"]["status"], "active");
+    assert_eq!(subscription["data"]["billing_cycle"], "monthly");
+    let subscription_id = subscription["data"]["id"].as_i64().unwrap();
+    let (status, paused_subscription) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/maintenance/{subscription_id}/pause"))
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .header("x-xsrf-token", &legacy_csrf)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(paused_subscription["data"]["status"], "paused");
+    let (status, cancelled_subscription) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/maintenance/{subscription_id}/cancel"))
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .header("x-xsrf-token", &legacy_csrf)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(cancelled_subscription["data"]["status"], "cancelled");
+    let (status, deactivated_plan) = response_json(
+        &router,
+        Request::delete(format!(
+            "/api/v1/admin/maintenance/plans/{maintenance_plan_id}"
+        ))
+        .header("cookie", &admin_cookie)
+        .header("x-xsrf-token", &admin_csrf)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(deactivated_plan["data"]["active"], false);
+    let (status, no_active_maintenance_plans) = response_json(
+        &router,
+        Request::get("/api/v1/maintenance/plans")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        no_active_maintenance_plans["data"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     let (status, empty_cv) = response_json(
         &router,
         Request::get("/api/v1/cv").body(Body::empty()).unwrap(),

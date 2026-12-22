@@ -5,6 +5,7 @@ mod blog;
 mod content;
 mod contracts;
 mod errors;
+mod maintenance;
 mod media;
 mod portfolio;
 mod projects;
@@ -93,6 +94,19 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/projects", get(projects::index))
                 .route("/projects/{id}", get(projects::show))
                 .route("/contracts/{id}", get(contracts::show))
+                .route("/maintenance/plans", get(maintenance::public_plans))
+                .route(
+                    "/maintenance/subscribe",
+                    axum::routing::post(maintenance::subscribe),
+                )
+                .route(
+                    "/maintenance/{id}/cancel",
+                    axum::routing::patch(maintenance::cancel),
+                )
+                .route(
+                    "/maintenance/{id}/pause",
+                    axum::routing::patch(maintenance::pause),
+                )
                 .route("/profile-links", get(content::public_profile_links))
                 .route("/settings/public", get(settings::public_settings))
                 .route("/cv", get(media::cv_metadata))
@@ -198,6 +212,15 @@ pub fn build_router(state: AppState) -> Router {
                 .route(
                     "/contracts/{id}/approve-send",
                     axum::routing::post(contracts::approve_send),
+                )
+                .route(
+                    "/maintenance/plans",
+                    get(maintenance::admin_plans).post(maintenance::create_plan),
+                )
+                .route(
+                    "/maintenance/plans/{id}",
+                    axum::routing::patch(maintenance::update_plan)
+                        .delete(maintenance::deactivate_plan),
                 )
                 .route(
                     "/dashboard/recalibration",
