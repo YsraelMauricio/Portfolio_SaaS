@@ -50,9 +50,18 @@ fn response_cookie(cookies: &[String], name: &str) -> String {
 }
 
 fn multipart_upload(filename: &str, mime_type: &str, content: &[u8]) -> (String, Vec<u8>) {
+    multipart_upload_field("file", filename, mime_type, content)
+}
+
+fn multipart_upload_field(
+    field_name: &str,
+    filename: &str,
+    mime_type: &str,
+    content: &[u8],
+) -> (String, Vec<u8>) {
     let boundary = "portfolio-test-boundary";
     let mut body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {mime_type}\r\n\r\n"
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: {mime_type}\r\n\r\n"
     )
     .into_bytes();
     body.extend_from_slice(content);
@@ -1369,6 +1378,118 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         "private-account"
     );
     let bank_payment_id = bank_payment["data"]["payment"]["id"].as_i64().unwrap();
+    let (boundary, invalid_proof_body) = multipart_upload_field(
+        "proof",
+        "proof.pdf",
+        "application/pdf",
+        b"This does not contain a PDF signature.",
+    );
+    let invalid_proof = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/payments/{bank_payment_id}/proof"))
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .header("cookie", &admin_cookie)
+                .header("x-xsrf-token", &admin_csrf)
+                .body(Body::from(invalid_proof_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        invalid_proof.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (boundary, unauthorized_proof_body) = multipart_upload_field(
+        "proof",
+        "proof.pdf",
+        "application/pdf",
+        b"%PDF-1.7\nPrivate proof fixture.\n",
+    );
+    let unauthorized_proof = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/payments/{bank_payment_id}/proof"))
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .header(
+                    "cookie",
+                    format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+                )
+                .header("x-xsrf-token", &legacy_csrf)
+                .body(Body::from(unauthorized_proof_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        unauthorized_proof.status(),
+        axum::http::StatusCode::NOT_FOUND
+    );
+    let (boundary, valid_proof_body) = multipart_upload_field(
+        "proof",
+        "proof.pdf",
+        "application/pdf",
+        b"%PDF-1.7\nPrivate proof fixture.\n",
+    );
+    let (status, uploaded_proof) = response_json(
+        &router,
+        Request::post(format!("/api/v1/payments/{bank_payment_id}/proof"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(valid_proof_body))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        uploaded_proof["data"]["proof"]["mime_type"],
+        "application/pdf"
+    );
+    assert!(uploaded_proof["data"]["payment"]["proof_media_id"].is_number());
+    let proof_download = router
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/payments/{bank_payment_id}/proof"))
+                .header("cookie", &admin_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(proof_download.status(), axum::http::StatusCode::OK);
+    assert_eq!(proof_download.headers()["content-type"], "application/pdf");
+    let proof_download_body = http_body_util::BodyExt::collect(proof_download.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    assert!(proof_download_body.starts_with(b"%PDF-1.7"));
+    let unauthorized_proof_download = router
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/payments/{bank_payment_id}/proof"))
+                .header(
+                    "cookie",
+                    format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        unauthorized_proof_download.status(),
+        axum::http::StatusCode::NOT_FOUND
+    );
     let (status, confirmed_payment) = response_json(
         &router,
         Request::patch(format!("/api/v1/admin/payments/{bank_payment_id}/confirm"))
@@ -1387,6 +1508,31 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(confirmed_payment["data"]["amount_local"], 22500.0);
     assert_eq!(confirmed_payment["data"]["confirmed_by_admin_id"], admin_id);
     assert!(confirmed_payment["data"]["paid_at"].is_string());
+    let (boundary, confirmed_proof_body) = multipart_upload_field(
+        "proof",
+        "late-proof.pdf",
+        "application/pdf",
+        b"%PDF-1.7\nLate proof fixture.\n",
+    );
+    let confirmed_proof = router
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/payments/{bank_payment_id}/proof"))
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .header("cookie", &admin_cookie)
+                .header("x-xsrf-token", &admin_csrf)
+                .body(Body::from(confirmed_proof_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        confirmed_proof.status(),
+        axum::http::StatusCode::UNPROCESSABLE_ENTITY
+    );
     let qr_payment_id = qr_payment["data"]["payment"]["id"].as_i64().unwrap();
     let (status, unsupported_confirmation) = response_json(
         &router,

@@ -2,9 +2,11 @@ use std::str::FromStr;
 
 use axum::{
     Json,
+    body::Body,
     body::Bytes,
-    extract::{Path, State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode},
+    extract::{Multipart, Path, State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
 };
 use chrono::Utc;
 use hmac::{Hmac, KeyInit, Mac};
@@ -17,6 +19,8 @@ use sqlx::Row;
 use crate::{ApiError, AppState, auth, quotes};
 
 const DEFAULT_EXCHANGE_RATE: Decimal = Decimal::from_parts(686, 0, 0, false, 2);
+const MAX_PROOF_BYTES: usize = 10 * 1024 * 1024;
+const PAYMENT_MODEL_TYPE: &str = "App\\Models\\Payment";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -277,6 +281,230 @@ pub(crate) async fn confirm(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"data": payment_value(row)})))
+}
+
+pub(crate) async fn upload_proof(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(payment_id): Path<i64>,
+    mut multipart: Multipart,
+) -> Result<Json<Value>, ApiError> {
+    let session = auth::authenticated_session(&state, &headers).await?;
+    auth::verify_session_csrf(&headers, &session)?;
+    let payment_access = sqlx::query(
+        "SELECT p.method, p.status, pr.user_id FROM payments p \
+         JOIN projects pr ON pr.id = p.project_id WHERE p.id = $1",
+    )
+    .bind(payment_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::NotFound("Payment not found.".into()))?;
+    let owner_id: i64 = payment_access.get("user_id");
+    if owner_id != session.user_id && !is_admin_role(&state, session.user_id).await? {
+        return Err(ApiError::NotFound("Payment not found.".into()));
+    }
+    if owner_id != session.user_id {
+        auth::require_admin_2fa(&state, &headers).await?;
+    }
+    let method: String = payment_access.get("method");
+    let status: String = payment_access.get("status");
+    if method != "bank_transfer" {
+        return Err(ApiError::BadRequest(
+            "Proof upload is only supported for bank-transfer payments.".into(),
+        ));
+    }
+    if status != "pending" {
+        return Err(ApiError::BadRequest(format!(
+            "Can only upload proof for pending payments. Current status: {status}."
+        )));
+    }
+    let mut upload: Option<(String, String, Vec<u8>)> = None;
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| ApiError::BadRequest("The payment proof form is invalid.".into()))?
+    {
+        if field.name() != Some("proof") || upload.is_some() {
+            return Err(ApiError::BadRequest(
+                "Provide exactly one uploaded file in the `proof` field.".into(),
+            ));
+        }
+        let filename = field
+            .file_name()
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::BadRequest("The proof file needs a filename.".into()))?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = field
+            .chunk()
+            .await
+            .map_err(|_| ApiError::BadRequest("The payment proof file is invalid.".into()))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > MAX_PROOF_BYTES {
+                return Err(ApiError::BadRequest(
+                    "The payment proof may not exceed 10 MB.".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let (filename, mime_type) = validate_proof_file(&filename, &bytes)?;
+        upload = Some((filename, mime_type, bytes));
+    }
+    let (file_name, mime_type, bytes) =
+        upload.ok_or_else(|| ApiError::BadRequest("A payment proof file is required.".into()))?;
+    let mut tx = state.db.begin().await?;
+    let payment = sqlx::query("SELECT status, method FROM payments WHERE id = $1 FOR UPDATE")
+        .bind(payment_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Payment not found.".into()))?;
+    let current_status: String = payment.get("status");
+    let current_method: String = payment.get("method");
+    if current_method != "bank_transfer" || current_status != "pending" {
+        return Err(ApiError::Conflict(
+            "The payment is no longer eligible for proof upload.".into(),
+        ));
+    }
+    let size = i64::try_from(bytes.len())
+        .map_err(|_| ApiError::BadRequest("The payment proof file is too large.".into()))?;
+    let media_id: i64 = sqlx::query_scalar(
+        "INSERT INTO media (model_type, model_id, collection_name, name, file_name, mime_type, \
+         disk, conversions_disk, size, manipulations, custom_properties, generated_conversions, \
+         responsive_images, created_at, updated_at) \
+         VALUES ($1, $2, 'payment_proof', $3, $4, $5, 'local', NULL, $6, '{}'::JSONB, \
+         '{}'::JSONB, '{}'::JSONB, '{}'::JSONB, now(), now()) RETURNING id",
+    )
+    .bind(PAYMENT_MODEL_TYPE)
+    .bind(payment_id)
+    .bind(format!("payment_proof_{payment_id}"))
+    .bind(&file_name)
+    .bind(&mime_type)
+    .bind(size)
+    .fetch_one(&mut *tx)
+    .await?;
+    let directory = crate::media::media_root().join(media_id.to_string());
+    let destination = directory.join(&file_name);
+    let temporary = directory.join(format!(".{file_name}.upload"));
+    let write_result = async {
+        tokio::fs::create_dir_all(&directory).await?;
+        let mut file = tokio::fs::File::create(&temporary).await?;
+        use tokio::io::AsyncWriteExt;
+        file.write_all(&bytes).await?;
+        file.sync_all().await?;
+        tokio::fs::rename(&temporary, &destination).await
+    }
+    .await;
+    if write_result.is_err() {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        let _ = tokio::fs::remove_file(&destination).await;
+        return Err(ApiError::Unavailable("media storage is unavailable"));
+    }
+    let updated = sqlx::query(
+        "UPDATE payments SET proof_media_id = $1, updated_at = now() WHERE id = $2 \
+         RETURNING id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
+         exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
+         webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
+         is_test, created_at, updated_at",
+    )
+    .bind(media_id)
+    .bind(payment_id)
+    .fetch_one(&mut *tx)
+    .await;
+    let row = match updated {
+        Ok(row) => row,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&destination).await;
+            return Err(error.into());
+        }
+    };
+    if tx.commit().await.is_err() {
+        let _ = tokio::fs::remove_file(&destination).await;
+        return Err(ApiError::Internal);
+    }
+    Ok(Json(json!({
+        "data": {
+            "payment": payment_value(row),
+            "proof": {
+                "id": media_id,
+                "file_name": file_name,
+                "mime_type": mime_type,
+                "size_bytes": size
+            }
+        }
+    })))
+}
+
+pub(crate) async fn download_proof(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(payment_id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let session = auth::authenticated_session(&state, &headers).await?;
+    let payment = sqlx::query(
+        "SELECT pr.user_id, p.proof_media_id FROM payments p \
+         JOIN projects pr ON pr.id = p.project_id WHERE p.id = $1",
+    )
+    .bind(payment_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::NotFound("Payment proof not found.".into()))?;
+    let owner_id: i64 = payment.get("user_id");
+    if owner_id != session.user_id && !is_admin_role(&state, session.user_id).await? {
+        return Err(ApiError::NotFound("Payment proof not found.".into()));
+    }
+    if owner_id != session.user_id {
+        auth::require_admin_2fa(&state, &headers).await?;
+    }
+    let media_id: Option<i64> = payment.get("proof_media_id");
+    let media_id = media_id.ok_or_else(|| ApiError::NotFound("Payment proof not found.".into()))?;
+    let media = sqlx::query(
+        "SELECT file_name, mime_type, size FROM media WHERE id = $1 AND model_type = $2 \
+         AND model_id = $3 AND collection_name = 'payment_proof'",
+    )
+    .bind(media_id)
+    .bind(PAYMENT_MODEL_TYPE)
+    .bind(payment_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::NotFound("Payment proof not found.".into()))?;
+    let file_name: String = media.get("file_name");
+    let mime_type: Option<String> = media.get("mime_type");
+    let size: i64 = media.get("size");
+    let path = crate::media::find_media_path(media_id, &file_name)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Payment proof not found.".into()))?;
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| ApiError::Unavailable("media storage is unavailable"))?;
+    let content_type = match mime_type.as_deref() {
+        Some("image/jpeg") => "image/jpeg",
+        Some("image/png") => "image/png",
+        Some("image/gif") => "image/gif",
+        Some("image/webp") => "image/webp",
+        Some("application/pdf") => "application/pdf",
+        _ => return Err(ApiError::NotFound("Payment proof not found.".into())),
+    };
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = StatusCode::OK;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("inline; filename=\"{file_name}\""))
+            .map_err(|_| ApiError::Internal)?,
+    );
+    response.headers_mut().insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&size.to_string()).map_err(|_| ApiError::Internal)?,
+    );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 pub(crate) async fn paypal_webhook(
@@ -909,6 +1137,53 @@ fn snapshot_decimal(value: &Value) -> Option<Decimal> {
         _ => return None,
     };
     Decimal::from_str(&encoded).ok()
+}
+
+fn validate_proof_file(filename: &str, bytes: &[u8]) -> Result<(String, String), ApiError> {
+    if bytes.is_empty() || bytes.len() > MAX_PROOF_BYTES {
+        return Err(ApiError::BadRequest(
+            "The payment proof must contain 1 byte to 10 MB.".into(),
+        ));
+    }
+    let basename = filename.rsplit(['/', '\\']).next().unwrap_or_default();
+    let sanitized = basename
+        .chars()
+        .take(200)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_start_matches('.')
+        .to_owned();
+    let extension = sanitized.rsplit_once('.').map(|(_, extension)| extension);
+    let (mime_type, signature_valid) = match extension.map(str::to_ascii_lowercase).as_deref() {
+        Some("jpg" | "jpeg") => ("image/jpeg", bytes.starts_with(&[0xff, 0xd8, 0xff])),
+        Some("png") => ("image/png", bytes.starts_with(b"\x89PNG\r\n\x1a\n")),
+        Some("gif") => (
+            "image/gif",
+            bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        ),
+        Some("webp") => (
+            "image/webp",
+            bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP",
+        ),
+        Some("pdf") => ("application/pdf", bytes.starts_with(b"%PDF-")),
+        _ => {
+            return Err(ApiError::BadRequest(
+                "The proof must be a JPG, PNG, GIF, PDF, or WebP file.".into(),
+            ));
+        }
+    };
+    if !signature_valid || sanitized.is_empty() {
+        return Err(ApiError::BadRequest(
+            "The uploaded payment proof file is invalid.".into(),
+        ));
+    }
+    Ok((sanitized, mime_type.to_owned()))
 }
 
 fn round_money(value: Decimal) -> Decimal {

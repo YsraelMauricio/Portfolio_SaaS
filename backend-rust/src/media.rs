@@ -261,7 +261,7 @@ async fn stream_media(media: MediaRow) -> Result<Response, ApiError> {
     Ok(response)
 }
 
-async fn find_media_path(id: i64, file_name: &str) -> Result<Option<PathBuf>, ApiError> {
+pub(crate) async fn find_media_path(id: i64, file_name: &str) -> Result<Option<PathBuf>, ApiError> {
     let root = media_root();
     let candidates = [
         root.join(id.to_string()).join(file_name),
@@ -281,7 +281,7 @@ async fn find_media_path(id: i64, file_name: &str) -> Result<Option<PathBuf>, Ap
     Ok(None)
 }
 
-fn media_root() -> PathBuf {
+pub(crate) fn media_root() -> PathBuf {
     env::var_os("MEDIA_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/lib/portfolio/media"))

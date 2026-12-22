@@ -72,7 +72,8 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 | POST | `/webhooks/payments/paypal` | Verify webhook signature → if `provider_transaction_id` already exists in `payments`, **respond 200 and ignore** (idempotency) → otherwise create a row: `status: confirmed` if the provider reports success, `status: rejected` if it reports a failed/denied event. **Both outcomes create a row** — a silently-dropped failed attempt would leave the client saying "I paid" with nothing in the system to check against |
 | POST | `/webhooks/payments/binance` | Same pattern as PayPal, including the rejected-event case |
 | POST | `/webhooks/payments/openbcb` | Same pattern — real-time status query against the BCB API, including the rejected-event case |
-| POST | `/payments/{id}/proof` | 🔒 Uploads a file to `media` (`payment_proof` collection), links it to `payments.proof_media_id`, `status` stays `pending` |
+| POST | `/payments/{id}/proof` | 🔒 Owner uploads a bank-transfer proof file to `media` (`payment_proof` collection); the server validates the file signature, links it to `payments.proof_media_id`, and leaves `status` as `pending` |
+| GET | `/payments/{id}/proof` | 🔒 Owner or a 2FA-verified admin views the private proof file; it is never served by the public `/media/{id}` route |
 | PATCH | `/admin/payments/{id}/confirm` | 🔒👑 For bank transfer — `status → confirmed`, `confirmed_by_admin_id = current admin`. Optional `{ exchange_rate_override }` if a different rate was agreed with that client — recorded on `exchange_rate_used` and `exchange_rate_overridden_by_admin_id` |
 
 ---

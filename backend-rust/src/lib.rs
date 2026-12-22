@@ -129,6 +129,12 @@ pub fn build_router(state: AppState) -> Router {
                     "/payments/initiate",
                     axum::routing::post(payments::initiate),
                 )
+                .route(
+                    "/payments/{id}/proof",
+                    axum::routing::get(payments::download_proof)
+                        .post(payments::upload_proof)
+                        .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024)),
+                )
                 .route("/maintenance/plans", get(maintenance::public_plans))
                 .route(
                     "/maintenance/subscribe",
