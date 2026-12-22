@@ -1247,6 +1247,7 @@ dependencies = [
  "bcrypt",
  "chrono",
  "getrandom 0.3.4",
+ "hmac",
  "http-body-util",
  "password-hash",
  "redis",

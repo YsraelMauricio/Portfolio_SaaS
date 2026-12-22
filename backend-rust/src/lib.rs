@@ -21,6 +21,7 @@ use axum::{
 use redis::aio::ConnectionManager;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use std::env;
 use tower_http::{
     cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer},
     limit::RequestBodyLimitLayer,
@@ -36,6 +37,29 @@ pub struct AppState {
     pub(crate) db: PgPool,
     pub(crate) frontend_origin: String,
     pub(crate) redis: Option<ConnectionManager>,
+    pub(crate) payment_webhook_config: PaymentWebhookConfig,
+}
+
+#[derive(Clone, Default)]
+pub struct PaymentWebhookConfig {
+    pub openbcb_api_token: Option<String>,
+    pub binance_pay_secret_key: Option<String>,
+    pub paypal_webhook_id: Option<String>,
+    pub paypal_client_secret: Option<String>,
+    pub paypal_client_id: Option<String>,
+}
+
+impl PaymentWebhookConfig {
+    fn from_environment() -> Self {
+        let value = |name: &str| env::var(name).ok().filter(|value| !value.is_empty());
+        Self {
+            openbcb_api_token: value("OPENBCB_API_TOKEN"),
+            binance_pay_secret_key: value("BINANCE_PAY_SECRET_KEY"),
+            paypal_webhook_id: value("PAYPAL_WEBHOOK_ID"),
+            paypal_client_secret: value("PAYPAL_CLIENT_SECRET"),
+            paypal_client_id: value("PAYPAL_CLIENT_ID"),
+        }
+    }
 }
 
 impl AppState {
@@ -50,11 +74,17 @@ impl AppState {
             db,
             frontend_origin: origin,
             redis: None,
+            payment_webhook_config: PaymentWebhookConfig::from_environment(),
         })
     }
 
     pub fn with_rate_limiter(mut self, redis: ConnectionManager) -> Self {
         self.redis = Some(redis);
+        self
+    }
+
+    pub fn with_payment_webhook_config(mut self, config: PaymentWebhookConfig) -> Self {
+        self.payment_webhook_config = config;
         self
     }
 }
@@ -259,6 +289,18 @@ pub fn build_router(state: AppState) -> Router {
                     "/testimonials/{id}/reject",
                     axum::routing::patch(content::reject_testimonial),
                 ),
+        )
+        .route(
+            "/webhooks/payments/paypal",
+            axum::routing::post(payments::paypal_webhook),
+        )
+        .route(
+            "/webhooks/payments/binance",
+            axum::routing::post(payments::binance_webhook),
+        )
+        .route(
+            "/webhooks/payments/openbcb",
+            axum::routing::post(payments::openbcb_webhook),
         )
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))

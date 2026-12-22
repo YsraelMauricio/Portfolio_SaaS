@@ -11,6 +11,7 @@ argon2 = { version = "0.5", features = ["rand"] }
 bcrypt = "0.19.3"
 chrono = { version = "0.4", features = ["serde"] }
 getrandom = "0.3"
+hmac = "0.13"
 password-hash = { version = "0.5", features = ["getrandom"] }
 redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 rust_decimal = { version = "1", features = ["serde"] }

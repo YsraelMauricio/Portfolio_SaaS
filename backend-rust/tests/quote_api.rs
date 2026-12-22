@@ -1,8 +1,9 @@
 use axum::{body::Body, http::Request};
-use portfolio_saas::{AppState, build_router, refresh_dashboard_metrics};
+use hmac::{Hmac, KeyInit, Mac};
+use portfolio_saas::{AppState, PaymentWebhookConfig, build_router, refresh_dashboard_metrics};
 use redis::Client as RedisClient;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 
@@ -57,6 +58,37 @@ fn multipart_upload(filename: &str, mime_type: &str, content: &[u8]) -> (String,
     body.extend_from_slice(content);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     (boundary.to_owned(), body)
+}
+
+fn test_hmac_sha256(secret: &[u8], message: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
+    mac.update(message);
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn test_hmac_sha512(secret: &[u8], message: &[u8]) -> String {
+    let mut mac = Hmac::<Sha512>::new_from_slice(secret).unwrap();
+    mac.update(message);
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn test_crc32(payload: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for byte in payload {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
 }
 
 async fn seed(pool: &PgPool) -> (i64, i64, i64, i64) {
@@ -420,7 +452,14 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         .unwrap();
     let state = AppState::new(pool.clone(), "http://localhost:3000")
         .unwrap()
-        .with_rate_limiter(redis);
+        .with_rate_limiter(redis)
+        .with_payment_webhook_config(PaymentWebhookConfig {
+            openbcb_api_token: Some("openbcb-integration-secret".into()),
+            binance_pay_secret_key: Some("binance-integration-secret".into()),
+            paypal_webhook_id: Some("paypal-integration-webhook".into()),
+            paypal_client_secret: Some("paypal-integration-secret".into()),
+            paypal_client_id: None,
+        });
     let router = build_router(state);
     let run_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1345,6 +1384,7 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(confirmed_payment["data"]["status"], "confirmed");
     assert_eq!(confirmed_payment["data"]["exchange_rate_used"], 7.5);
+    assert_eq!(confirmed_payment["data"]["amount_local"], 22500.0);
     assert_eq!(confirmed_payment["data"]["confirmed_by_admin_id"], admin_id);
     assert!(confirmed_payment["data"]["paid_at"].is_string());
     let qr_payment_id = qr_payment["data"]["payment"]["id"].as_i64().unwrap();
@@ -1360,6 +1400,115 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     assert!(unsupported_confirmation["errors"].is_array());
+    let invalid_webhook = router
+        .clone()
+        .oneshot(
+            Request::post("/webhooks/payments/openbcb")
+                .header("x-openbcb-signature", "00")
+                .body(Body::from("not-json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        invalid_webhook.status(),
+        axum::http::StatusCode::UNAUTHORIZED
+    );
+    let openbcb_event = json!({
+        "transaction_id": "openbcb-integration-transaction",
+        "project_id": recalibration_project_id,
+        "event": "completed",
+        "amount_usd": 3000,
+        "amount_local": qr_payment["data"]["payment"]["amount_local"],
+        "exchange_rate": qr_payment["data"]["payment"]["exchange_rate_used"]
+    })
+    .to_string();
+    let openbcb_signature =
+        test_hmac_sha256(b"openbcb-integration-secret", openbcb_event.as_bytes());
+    let (status, confirmed_qr_webhook) = response_json(
+        &router,
+        Request::post("/webhooks/payments/openbcb")
+            .header("content-type", "application/json")
+            .header("x-openbcb-signature", &openbcb_signature)
+            .body(Body::from(openbcb_event.clone()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(confirmed_qr_webhook["data"]["status"], "confirmed");
+    assert_eq!(
+        confirmed_qr_webhook["data"]["provider_transaction_id"],
+        "openbcb-integration-transaction"
+    );
+    assert_eq!(
+        confirmed_qr_webhook["data"]["webhook_signature_verified"],
+        true
+    );
+    let (status, duplicate_qr_webhook) = response_json(
+        &router,
+        Request::post("/webhooks/payments/openbcb")
+            .header("content-type", "application/json")
+            .header("x-openbcb-signature", &openbcb_signature)
+            .body(Body::from(openbcb_event))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(duplicate_qr_webhook["duplicate"], true);
+    let binance_event = json!({
+        "bizData": {
+            "prepayId": "binance-integration-transaction",
+            "project_id": recalibration_project_id,
+            "amount_usd": 3000,
+            "status": "PAY_FAIL"
+        }
+    })
+    .to_string();
+    let binance_signature =
+        test_hmac_sha512(b"binance-integration-secret", binance_event.as_bytes());
+    let (status, rejected_binance_webhook) = response_json(
+        &router,
+        Request::post("/webhooks/payments/binance")
+            .header("content-type", "application/json")
+            .header("binancepay-signature", &binance_signature)
+            .body(Body::from(binance_event))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(rejected_binance_webhook["data"]["status"], "rejected");
+    let paypal_event = json!({
+        "event_type": "PAYMENT.CAPTURE.DENIED",
+        "resource": {
+            "id": "paypal-integration-transaction",
+            "project_id": recalibration_project_id,
+            "amount": {"value": "3000.00"}
+        }
+    })
+    .to_string();
+    let paypal_transmission_id = "paypal-transmission-integration";
+    let paypal_transmission_time = "2026-08-06T12:00:00Z";
+    let paypal_message = format!(
+        "{paypal_transmission_id}|{paypal_transmission_time}|paypal-integration-webhook|{}",
+        test_crc32(paypal_event.as_bytes())
+    );
+    let paypal_signature =
+        test_hmac_sha256(b"paypal-integration-secret", paypal_message.as_bytes());
+    let (status, rejected_paypal_webhook) = response_json(
+        &router,
+        Request::post("/webhooks/payments/paypal")
+            .header("content-type", "application/json")
+            .header("paypal-transmission-id", paypal_transmission_id)
+            .header("paypal-transmission-time", paypal_transmission_time)
+            .header("paypal-cert-url", "https://api-m.sandbox.paypal.com/cert")
+            .header("paypal-auth-algo", "SHA256withRSA")
+            .header("paypal-transmission-sig", paypal_signature)
+            .body(Body::from(paypal_event))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(rejected_paypal_webhook["data"]["status"], "rejected");
     let (status, empty_maintenance_plans) = response_json(
         &router,
         Request::get("/api/v1/maintenance/plans")
