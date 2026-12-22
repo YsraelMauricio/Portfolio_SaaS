@@ -21,8 +21,6 @@ COPY --from=builder --chown=33:33 /src/backend-rust/target/release/portfolio-saa
 
 USER 33:33
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl --fail --silent http://127.0.0.1:8000/health/ready || exit 1
 
 ENTRYPOINT ["/usr/local/bin/portfolio-saas"]
 CMD ["serve"]

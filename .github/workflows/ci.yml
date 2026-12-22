@@ -84,6 +84,13 @@ jobs:
         with:
           workspaces: backend-rust -> target
 
+      - name: Prepare writable test media storage
+        if: steps.rust-source.outputs.available == 'true'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/portfolio-media"
+          echo "MEDIA_ROOT=$RUNNER_TEMP/portfolio-media" >> "$GITHUB_ENV"
+
       - name: Check formatting
         if: steps.rust-source.outputs.available == 'true'
         working-directory: backend-rust
@@ -209,6 +216,10 @@ jobs:
             echo "Nginx must not mount the private media volume." >&2
             exit 1
           fi
+
+      - name: Verify synthetic PostgreSQL major-version restore
+        timeout-minutes: 10
+        run: bash infra/scripts/test-postgres-major-restore.sh
 
       - name: Detect Rust backend source
         id: rust-source

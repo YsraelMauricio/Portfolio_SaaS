@@ -1,14 +1,21 @@
 # Keep local credentials out of every Docker context.
 **/.env*
+!**/.env.example
 
 # Reduce context size and avoid local generated artifacts.
 .git
+.github
 **/.git
 **/node_modules
 **/vendor
-**/target
 **/.next
+**/target
+**/playwright-report
+**/test-results
 **/coverage
+**/.turbo
 **/dist
 **/build
-.DS_Store
+**/.DS_Store
+*.log
+*.tmp
