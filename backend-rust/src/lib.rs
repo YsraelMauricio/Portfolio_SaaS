@@ -7,6 +7,7 @@ mod contracts;
 mod errors;
 mod maintenance;
 mod media;
+mod payments;
 mod portfolio;
 mod projects;
 mod quotes;
@@ -94,6 +95,10 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/projects", get(projects::index))
                 .route("/projects/{id}", get(projects::show))
                 .route("/contracts/{id}", get(contracts::show))
+                .route(
+                    "/payments/initiate",
+                    axum::routing::post(payments::initiate),
+                )
                 .route("/maintenance/plans", get(maintenance::public_plans))
                 .route(
                     "/maintenance/subscribe",
@@ -221,6 +226,10 @@ pub fn build_router(state: AppState) -> Router {
                     "/maintenance/plans/{id}",
                     axum::routing::patch(maintenance::update_plan)
                         .delete(maintenance::deactivate_plan),
+                )
+                .route(
+                    "/payments/{id}/confirm",
+                    axum::routing::patch(payments::confirm),
                 )
                 .route(
                     "/dashboard/recalibration",

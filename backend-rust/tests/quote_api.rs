@@ -1250,6 +1250,116 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
     assert!(inaccessible_contract["errors"].is_array());
+    let (status, unsigned_payment) = response_json(
+        &router,
+        Request::post("/api/v1/payments/initiate")
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .header("x-xsrf-token", &legacy_csrf)
+            .body(Body::from(
+                json!({"project_id": client_project_id, "method": "paypal"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(unsigned_payment["errors"].is_array());
+    let (status, mismatched_payment) = response_json(
+        &router,
+        Request::post("/api/v1/payments/initiate")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "project_id": recalibration_project_id,
+                    "method": "qr_bcb",
+                    "amount_usd": 2000
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(mismatched_payment["errors"].is_array());
+    let (status, qr_payment) = response_json(
+        &router,
+        Request::post("/api/v1/payments/initiate")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"project_id": recalibration_project_id, "method": "qr_bcb"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(qr_payment["data"]["payment"]["amount_usd"], 3000.0);
+    assert_eq!(qr_payment["data"]["payment"]["local_currency"], "BOB");
+    assert!(qr_payment["data"]["provider_data"]["qr_code_url"].is_string());
+    let (status, bank_payment) = response_json(
+        &router,
+        Request::post("/api/v1/payments/initiate")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "project_id": recalibration_project_id,
+                    "method": "bank_transfer",
+                    "exchange_rate_override": 7
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(bank_payment["data"]["payment"]["amount_local"], 21000.0);
+    assert_eq!(
+        bank_payment["data"]["payment"]["exchange_rate_overridden_by_admin_id"],
+        admin_id
+    );
+    assert_eq!(
+        bank_payment["data"]["provider_data"]["account_details"]["account_number"],
+        "private-account"
+    );
+    let bank_payment_id = bank_payment["data"]["payment"]["id"].as_i64().unwrap();
+    let (status, confirmed_payment) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/payments/{bank_payment_id}/confirm"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"exchange_rate_override": 7.5}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(confirmed_payment["data"]["status"], "confirmed");
+    assert_eq!(confirmed_payment["data"]["exchange_rate_used"], 7.5);
+    assert_eq!(confirmed_payment["data"]["confirmed_by_admin_id"], admin_id);
+    assert!(confirmed_payment["data"]["paid_at"].is_string());
+    let qr_payment_id = qr_payment["data"]["payment"]["id"].as_i64().unwrap();
+    let (status, unsupported_confirmation) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/payments/{qr_payment_id}/confirm"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(unsupported_confirmation["errors"].is_array());
     let (status, empty_maintenance_plans) = response_json(
         &router,
         Request::get("/api/v1/maintenance/plans")
