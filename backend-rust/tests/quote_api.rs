@@ -1140,6 +1140,116 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
     assert!(terminal_project["errors"].is_array());
+    let (status, quote_contract) = response_json(
+        &router,
+        Request::post("/api/v1/admin/contracts")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"project_id": export_project_id}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(quote_contract["data"]["status"], "draft");
+    assert_eq!(
+        quote_contract["data"]["quote_snapshot"]["product_type_name"],
+        "Landing page"
+    );
+    assert_eq!(quote_contract["data"]["quote_snapshot"]["price_usd"], 402.5);
+    assert_eq!(quote_contract["data"]["project"]["user_id"], legacy_user_id);
+    let quote_contract_id = quote_contract["data"]["id"].as_i64().unwrap();
+    let (status, visible_contract) = response_json(
+        &router,
+        Request::get(format!("/api/v1/contracts/{quote_contract_id}"))
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(visible_contract["data"]["id"], quote_contract_id);
+    let (status, sent_contract) = response_json(
+        &router,
+        Request::post(format!(
+            "/api/v1/admin/contracts/{quote_contract_id}/approve-send"
+        ))
+        .header("cookie", &admin_cookie)
+        .header("x-xsrf-token", &admin_csrf)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(sent_contract["data"]["status"], "sent");
+    assert!(
+        sent_contract["data"]["documenso_document_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("DOCUMENSO_MOCK_")
+    );
+    assert!(sent_contract["data"]["approved_by_admin_at"].is_string());
+    assert!(sent_contract["data"]["sent_at"].is_string());
+    let (status, custom_contract) = response_json(
+        &router,
+        Request::post("/api/v1/admin/contracts")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "project_id": client_project_id,
+                    "quote_snapshot_override": {
+                        "product_type_name": "Custom portal",
+                        "price_usd": 1800,
+                        "estimated_days_min": 12,
+                        "estimated_days_max": 18,
+                        "modifiers": ["Client dashboard"],
+                        "technologies": ["Rust", "Next.js"]
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(
+        custom_contract["data"]["quote_snapshot"]["technologies"][0],
+        "Rust"
+    );
+    let custom_contract_id = custom_contract["data"]["id"].as_i64().unwrap();
+    let (status, cancelled_contract) = response_json(
+        &router,
+        Request::patch(format!(
+            "/api/v1/admin/contracts/{custom_contract_id}/cancel"
+        ))
+        .header("cookie", &admin_cookie)
+        .header("x-xsrf-token", &admin_csrf)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(cancelled_contract["data"]["status"], "cancelled");
+    let (status, inaccessible_contract) = response_json(
+        &router,
+        Request::get(format!("/api/v1/contracts/{pending_contract_id}"))
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+    assert!(inaccessible_contract["errors"].is_array());
     let (status, empty_cv) = response_json(
         &router,
         Request::get("/api/v1/cv").body(Body::empty()).unwrap(),

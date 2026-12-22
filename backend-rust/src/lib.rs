@@ -3,6 +3,7 @@ mod admin_quotes;
 mod auth;
 mod blog;
 mod content;
+mod contracts;
 mod errors;
 mod media;
 mod portfolio;
@@ -91,6 +92,7 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/account/export", get(auth::export_account))
                 .route("/projects", get(projects::index))
                 .route("/projects/{id}", get(projects::show))
+                .route("/contracts/{id}", get(contracts::show))
                 .route("/profile-links", get(content::public_profile_links))
                 .route("/settings/public", get(settings::public_settings))
                 .route("/cv", get(media::cv_metadata))
@@ -187,6 +189,15 @@ pub fn build_router(state: AppState) -> Router {
                 .route(
                     "/projects/{id}/pause-clock",
                     axum::routing::patch(projects::pause_clock),
+                )
+                .route("/contracts", axum::routing::post(contracts::create))
+                .route(
+                    "/contracts/{id}/cancel",
+                    axum::routing::patch(contracts::cancel),
+                )
+                .route(
+                    "/contracts/{id}/approve-send",
+                    axum::routing::post(contracts::approve_send),
                 )
                 .route(
                     "/dashboard/recalibration",
