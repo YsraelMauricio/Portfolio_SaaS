@@ -981,6 +981,129 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         "new@example.test"
     );
     assert_eq!(updated_settings["data"]["site_name"], "Portfolio SaaS");
+    let (status, created_category) = response_json(
+        &router,
+        Request::post("/api/v1/admin/quotes/categories")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"name":"AI Solutions","slug":"ai-solutions","sort_order":5,"active":true})
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let category_id = created_category["data"]["id"].as_i64().unwrap();
+    let (status, updated_category) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/quotes/categories/{category_id}"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"active":false,"name":"AI Engineering"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(updated_category["data"]["name"], "AI Engineering");
+    let (status, created_product_type) = response_json(
+        &router,
+        Request::post("/api/v1/admin/quotes/product-types")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"service_category_id":category_id,"name":"AI Portal","slug":"ai-portal","base_price_usd":1500.50,"base_days_min":8,"base_days_max":12,"sort_order":1,"active":true}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let product_type_id = created_product_type["data"]["id"].as_i64().unwrap();
+    let (status, updated_product_type) = response_json(
+        &router,
+        Request::patch(format!(
+            "/api/v1/admin/quotes/product-types/{product_type_id}"
+        ))
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .header("x-xsrf-token", &admin_csrf)
+        .body(Body::from(
+            json!({"base_days_min":10,"base_days_max":14}).to_string(),
+        ))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(updated_product_type["data"]["base_days_min"], 10);
+    let (status, created_group) = response_json(
+        &router,
+        Request::post("/api/v1/admin/quotes/modifier-groups")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"product_type_id":product_type_id,"name":"AI integrations","allows_multiple":true,"sort_order":1}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let group_id = created_group["data"]["id"].as_i64().unwrap();
+    let (status, unbound_group) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/quotes/modifier-groups/{group_id}"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(json!({"product_type_id":null}).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(unbound_group["data"]["product_type_id"].is_null());
+    let (status, created_modifier) = response_json(
+        &router,
+        Request::post("/api/v1/admin/quotes/modifiers")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"modifier_group_id":group_id,"name":"Vector search","price_impact_usd":200.00,"time_impact_days":3,"impact_type":"additive","sort_order":1,"active":true}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let modifier_id = created_modifier["data"]["id"].as_i64().unwrap();
+    let (status, updated_modifier) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/quotes/modifiers/{modifier_id}"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"price_impact_usd":250.00,"time_impact_days":4,"reason":"Market adjustment"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(updated_modifier["data"]["price_impact_usd"], 250.0);
+    let history_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM price_change_history WHERE changeable_type = 'App\\Models\\Modifier' \
+         AND changeable_id = $1 AND admin_id = $2 AND reason = 'Market adjustment'",
+    )
+    .bind(modifier_id)
+    .bind(admin_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(history_count, 2);
     let (status, admin_links) = response_json(
         &router,
         Request::get("/api/v1/admin/profile-links")

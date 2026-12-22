@@ -429,7 +429,7 @@ fn round_days(value: Decimal) -> i32 {
         })
 }
 
-fn decimal_number(value: Decimal) -> f64 {
+pub(crate) fn decimal_number(value: Decimal) -> f64 {
     value
         .to_f64()
         .expect("the bounded quote decimal fits in an IEEE-754 number")

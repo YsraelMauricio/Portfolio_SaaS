@@ -1,3 +1,4 @@
+mod admin_quotes;
 mod auth;
 mod blog;
 mod content;
@@ -137,6 +138,38 @@ pub fn build_router(state: AppState) -> Router {
                 .route(
                     "/settings",
                     get(settings::admin_settings).patch(settings::update_admin_settings),
+                )
+                .route(
+                    "/quotes/categories",
+                    get(admin_quotes::categories).post(admin_quotes::create_category),
+                )
+                .route(
+                    "/quotes/categories/{id}",
+                    axum::routing::patch(admin_quotes::update_category),
+                )
+                .route(
+                    "/quotes/product-types",
+                    get(admin_quotes::product_types).post(admin_quotes::create_product_type),
+                )
+                .route(
+                    "/quotes/product-types/{id}",
+                    axum::routing::patch(admin_quotes::update_product_type),
+                )
+                .route(
+                    "/quotes/modifier-groups",
+                    get(admin_quotes::modifier_groups).post(admin_quotes::create_modifier_group),
+                )
+                .route(
+                    "/quotes/modifier-groups/{id}",
+                    axum::routing::patch(admin_quotes::update_modifier_group),
+                )
+                .route(
+                    "/quotes/modifiers",
+                    get(admin_quotes::modifiers).post(admin_quotes::create_modifier),
+                )
+                .route(
+                    "/quotes/modifiers/{id}",
+                    axum::routing::patch(admin_quotes::update_modifier),
                 )
                 .route(
                     "/cv",
