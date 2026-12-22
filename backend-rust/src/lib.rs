@@ -6,6 +6,7 @@ mod content;
 mod errors;
 mod media;
 mod portfolio;
+mod projects;
 mod quotes;
 mod settings;
 
@@ -88,6 +89,8 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/auth/user", get(auth::user))
                 .route("/account", axum::routing::delete(auth::delete_account))
                 .route("/account/export", get(auth::export_account))
+                .route("/projects", get(projects::index))
+                .route("/projects/{id}", get(projects::show))
                 .route("/profile-links", get(content::public_profile_links))
                 .route("/settings/public", get(settings::public_settings))
                 .route("/cv", get(media::cv_metadata))
@@ -176,6 +179,15 @@ pub fn build_router(state: AppState) -> Router {
                     axum::routing::patch(admin_quotes::update_modifier),
                 )
                 .route("/dashboard/metrics", get(admin_dashboard::metrics))
+                .route("/projects/{id}", axum::routing::patch(projects::update))
+                .route(
+                    "/projects/{id}/milestones",
+                    axum::routing::post(projects::create_milestone),
+                )
+                .route(
+                    "/projects/{id}/pause-clock",
+                    axum::routing::patch(projects::pause_clock),
+                )
                 .route(
                     "/dashboard/recalibration",
                     get(admin_dashboard::recalibration),

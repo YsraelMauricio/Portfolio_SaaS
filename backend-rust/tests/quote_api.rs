@@ -1035,6 +1035,111 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         account_export["data"]["projects"][0]["contracts"][0]["quote_snapshot"]["product_type_name"],
         "Landing page"
     );
+    let client_project_id: i64 = sqlx::query_scalar(
+        "INSERT INTO projects (user_id, status) VALUES ($1, 'in_development') RETURNING id",
+    )
+    .bind(legacy_user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, client_projects) = response_json(
+        &router,
+        Request::get("/api/v1/projects?page=1&per_page=20")
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        client_projects["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|project| project["id"] == client_project_id)
+    );
+    let (status, new_milestone) = response_json(
+        &router,
+        Request::post(format!(
+            "/api/v1/admin/projects/{client_project_id}/milestones"
+        ))
+        .header("content-type", "application/json")
+        .header("cookie", &admin_cookie)
+        .header("x-xsrf-token", &admin_csrf)
+        .body(Body::from(
+            json!({
+                "name": "Client review",
+                "estimated_date": "2026-09-01",
+                "completed_date": null,
+                "sort_order": 1
+            })
+            .to_string(),
+        ))
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(new_milestone["data"]["name"], "Client review");
+    let (status, client_project) = response_json(
+        &router,
+        Request::get(format!("/api/v1/projects/{client_project_id}"))
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        client_project["data"]["milestones"][0]["name"],
+        "Client review"
+    );
+    let (status, paused_project) = response_json(
+        &router,
+        Request::patch(format!(
+            "/api/v1/admin/projects/{client_project_id}/pause-clock"
+        ))
+        .header("cookie", &admin_cookie)
+        .header("x-xsrf-token", &admin_csrf)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(paused_project["data"]["paused_days"], 1);
+    let (status, delivered_project) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/projects/{client_project_id}"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"status": "delivered", "scope_changed": true}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(delivered_project["data"]["status"], "delivered");
+    assert_eq!(delivered_project["data"]["scope_changed"], true);
+    assert!(delivered_project["data"]["actual_delivery_date"].is_string());
+    let (status, terminal_project) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/projects/{client_project_id}"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(json!({"status": "in_development"}).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(terminal_project["errors"].is_array());
     let (status, empty_cv) = response_json(
         &router,
         Request::get("/api/v1/cv").body(Body::empty()).unwrap(),
