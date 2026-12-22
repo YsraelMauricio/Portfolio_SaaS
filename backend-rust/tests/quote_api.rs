@@ -770,6 +770,92 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(admin_links["data"].as_array().unwrap().len(), 2);
+    let (status, admin_blog_posts) = response_json(
+        &router,
+        Request::get("/api/v1/admin/blog/posts?locale=en&per_page=10")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(admin_blog_posts["meta"]["total"], 1);
+    assert_eq!(admin_blog_posts["data"][0]["author"]["name"], "Legacy User");
+    let (status, created_post) = response_json(
+        &router,
+        Request::post("/api/v1/admin/blog/posts")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "slug": "admin-created-post",
+                    "pillar": "tutorial",
+                    "status": "draft",
+                    "translations": [{
+                        "locale": "en",
+                        "title": "Admin created",
+                        "summary": "Draft summary",
+                        "content": "Draft content"
+                    }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(created_post["data"]["slug"], "admin-created-post");
+    assert_eq!(created_post["data"]["author"]["id"], admin_id);
+    let created_post_id = created_post["data"]["id"].as_i64().unwrap();
+    let (status, patched_post) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/blog/posts/{created_post_id}"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "status": "published",
+                    "translations": [{
+                        "locale": "en",
+                        "title": "Edited title",
+                        "summary": "Edited summary",
+                        "content": "Edited content"
+                    }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(patched_post["data"]["status"], "published");
+    assert_eq!(
+        patched_post["data"]["translations"][0]["title"],
+        "Edited title"
+    );
+    let (status, deleted_post) = response_json(
+        &router,
+        Request::delete(format!("/api/v1/admin/blog/posts/{created_post_id}"))
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+    assert!(deleted_post.is_null());
+    let (status, soft_deleted_post) = response_json(
+        &router,
+        Request::get(format!("/api/v1/admin/blog/posts/{created_post_id}"))
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(soft_deleted_post["data"]["deleted_at"].is_string());
     let (status, admin_queue) = response_json(
         &router,
         Request::get("/api/v1/admin/testimonials?status=pending")

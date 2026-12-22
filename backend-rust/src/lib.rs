@@ -104,6 +104,16 @@ pub fn build_router(state: AppState) -> Router {
         .nest(
             "/api/v1/admin",
             Router::new()
+                .route(
+                    "/blog/posts",
+                    get(blog::admin_posts).post(blog::create_admin_post),
+                )
+                .route(
+                    "/blog/posts/{id}",
+                    get(blog::admin_post)
+                        .patch(blog::update_admin_post)
+                        .delete(blog::delete_admin_post),
+                )
                 .route("/profile-links", get(content::admin_profile_links))
                 .route(
                     "/profile-links",

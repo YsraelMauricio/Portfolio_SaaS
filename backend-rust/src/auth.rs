@@ -75,6 +75,7 @@ pub(crate) struct SessionRow {
 
 #[derive(Debug, FromRow)]
 pub(crate) struct AdminSession {
+    pub(crate) user_id: i64,
     pub(crate) csrf_hash: Vec<u8>,
 }
 
@@ -338,7 +339,7 @@ pub(crate) async fn require_admin_2fa(
 ) -> Result<AdminSession, ApiError> {
     let token = cookie_value(headers, SESSION_COOKIE).ok_or(ApiError::Unauthorized)?;
     let session = sqlx::query_as::<_, AdminSession>(
-        "SELECT s.csrf_hash FROM browser_sessions s \
+        "SELECT s.user_id, s.csrf_hash FROM browser_sessions s \
          JOIN users u ON u.id = s.user_id \
          JOIN model_has_roles mr ON mr.model_id = u.id AND mr.model_type = $2 \
          JOIN roles r ON r.id = mr.role_id \
