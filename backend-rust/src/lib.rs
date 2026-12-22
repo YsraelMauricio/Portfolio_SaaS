@@ -86,6 +86,8 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/auth/login", axum::routing::post(auth::login))
                 .route("/auth/logout", axum::routing::post(auth::logout))
                 .route("/auth/user", get(auth::user))
+                .route("/account", axum::routing::delete(auth::delete_account))
+                .route("/account/export", get(auth::export_account))
                 .route("/profile-links", get(content::public_profile_links))
                 .route("/settings/public", get(settings::public_settings))
                 .route("/cv", get(media::cv_metadata))

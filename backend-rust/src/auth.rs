@@ -13,7 +13,7 @@ use axum::{
 use chrono::{Duration, NaiveDateTime, Utc};
 use redis::Script;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Row};
 use subtle::ConstantTimeEq;
@@ -224,6 +224,197 @@ pub(crate) async fn user(
     let session = authenticated_session(&state, &headers).await?;
     let user = user_response(&state, session.user_id).await?;
     let mut response = Json(json!({"data": user})).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteAccountRequest {
+    exit_survey_reason: Option<String>,
+}
+
+pub(crate) async fn delete_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Option<Json<DeleteAccountRequest>>,
+) -> Result<Response, ApiError> {
+    let session = authenticated_session(&state, &headers).await?;
+    verify_session_csrf(&headers, &session)?;
+    let reason = request.and_then(|Json(request)| request.exit_survey_reason);
+    if reason
+        .as_ref()
+        .is_some_and(|reason| reason.chars().count() > 1000)
+    {
+        return Err(ApiError::BadRequest(
+            "The exit survey response may not exceed 1000 characters.".into(),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE users SET deleted_at = now(), \
+         exit_survey_reason = COALESCE(NULLIF($1, ''), exit_survey_reason), updated_at = now() \
+         WHERE id = $2 AND deleted_at IS NULL",
+    )
+    .bind(reason)
+    .bind(session.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM browser_sessions WHERE user_id = $1")
+        .bind(session.user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let mut response =
+        Json(json!({"data": {"message": "Account scheduled for deletion"}})).into_response();
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie_header(SESSION_COOKIE, "", true, Some(0))?,
+    );
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        cookie_header(CSRF_COOKIE, "", false, Some(0))?,
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+pub(crate) async fn export_account(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let session = authenticated_session(&state, &headers).await?;
+    let user = sqlx::query(
+        "SELECT id, name, email, preferred_locale, two_factor_enabled, created_at, updated_at \
+         FROM users WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(session.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    let roles = sqlx::query_scalar::<_, String>(
+        "SELECT r.name FROM roles r JOIN model_has_roles mr ON mr.role_id = r.id \
+         WHERE mr.model_id = $1 AND mr.model_type = $2 ORDER BY r.name",
+    )
+    .bind(session.user_id)
+    .bind(LARAVEL_USER_TYPE)
+    .fetch_all(&state.db)
+    .await?;
+    let quotes = sqlx::query(
+        "SELECT id, user_id, product_type_id, estimated_price_min, estimated_price_max, \
+         estimated_days_min, estimated_days_max, currency, status, is_test, locale, created_at, updated_at \
+         FROM quotes WHERE user_id = $1 ORDER BY created_at DESC, id DESC",
+    )
+    .bind(session.user_id)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .map(|row| json!({
+        "id": row.get::<i64, _>("id"),
+        "user_id": row.get::<Option<i64>, _>("user_id"),
+        "product_type_id": row.get::<i64, _>("product_type_id"),
+        "estimated_price_min": row.get::<rust_decimal::Decimal, _>("estimated_price_min"),
+        "estimated_price_max": row.get::<rust_decimal::Decimal, _>("estimated_price_max"),
+        "estimated_days_min": row.get::<i32, _>("estimated_days_min"),
+        "estimated_days_max": row.get::<i32, _>("estimated_days_max"),
+        "currency": row.get::<String, _>("currency"),
+        "status": row.get::<String, _>("status"),
+        "is_test": row.get::<bool, _>("is_test"),
+        "locale": row.get::<String, _>("locale"),
+        "created_at": row.get::<chrono::NaiveDateTime, _>("created_at"),
+        "updated_at": row.get::<chrono::NaiveDateTime, _>("updated_at")
+    }))
+    .collect::<Vec<_>>();
+    let project_rows = sqlx::query(
+        "SELECT id, quote_id, user_id, status, actual_start_date, confirmed_delivery_date, \
+         actual_delivery_date, paused_days, scope_changed, is_test, created_at, updated_at \
+         FROM projects WHERE user_id = $1 ORDER BY created_at DESC, id DESC",
+    )
+    .bind(session.user_id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut projects = Vec::with_capacity(project_rows.len());
+    for project in project_rows {
+        let project_id: i64 = project.get("id");
+        let milestones = sqlx::query(
+            "SELECT id, project_id, name, estimated_date, completed_date, sort_order, created_at, updated_at \
+             FROM project_milestones WHERE project_id = $1 ORDER BY sort_order, id",
+        )
+        .bind(project_id)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|row| json!({
+            "id": row.get::<i64, _>("id"),
+            "project_id": row.get::<i64, _>("project_id"),
+            "name": row.get::<String, _>("name"),
+            "estimated_date": row.get::<chrono::NaiveDate, _>("estimated_date"),
+            "completed_date": row.get::<Option<chrono::NaiveDate>, _>("completed_date"),
+            "sort_order": row.get::<i32, _>("sort_order"),
+            "created_at": row.get::<chrono::NaiveDateTime, _>("created_at"),
+            "updated_at": row.get::<chrono::NaiveDateTime, _>("updated_at")
+        }))
+        .collect::<Vec<_>>();
+        let contracts = sqlx::query(
+            "SELECT id, project_id, quote_snapshot, status, documenso_document_id, generated_at, \
+             approved_by_admin_at, sent_at, signed_at, cancelled_at, pdf_media_id, is_test, created_at, updated_at \
+             FROM contracts WHERE project_id = $1 ORDER BY created_at DESC, id DESC",
+        )
+        .bind(project_id)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|row| json!({
+            "id": row.get::<i64, _>("id"),
+            "project_id": row.get::<i64, _>("project_id"),
+            "quote_snapshot": row.get::<Value, _>("quote_snapshot"),
+            "status": row.get::<String, _>("status"),
+            "documenso_document_id": row.get::<Option<String>, _>("documenso_document_id"),
+            "generated_at": row.get::<Option<NaiveDateTime>, _>("generated_at"),
+            "approved_by_admin_at": row.get::<Option<NaiveDateTime>, _>("approved_by_admin_at"),
+            "sent_at": row.get::<Option<NaiveDateTime>, _>("sent_at"),
+            "signed_at": row.get::<Option<NaiveDateTime>, _>("signed_at"),
+            "cancelled_at": row.get::<Option<NaiveDateTime>, _>("cancelled_at"),
+            "pdf_media_id": row.get::<Option<i64>, _>("pdf_media_id"),
+            "is_test": row.get::<bool, _>("is_test"),
+            "created_at": row.get::<NaiveDateTime, _>("created_at"),
+            "updated_at": row.get::<NaiveDateTime, _>("updated_at")
+        }))
+        .collect::<Vec<_>>();
+        projects.push(json!({
+            "id": project_id,
+            "quote_id": project.get::<Option<i64>, _>("quote_id"),
+            "user_id": project.get::<i64, _>("user_id"),
+            "status": project.get::<String, _>("status"),
+            "actual_start_date": project.get::<Option<chrono::NaiveDate>, _>("actual_start_date"),
+            "confirmed_delivery_date": project.get::<Option<chrono::NaiveDate>, _>("confirmed_delivery_date"),
+            "actual_delivery_date": project.get::<Option<chrono::NaiveDate>, _>("actual_delivery_date"),
+            "paused_days": project.get::<i32, _>("paused_days"),
+            "scope_changed": project.get::<bool, _>("scope_changed"),
+            "is_test": project.get::<bool, _>("is_test"),
+            "created_at": project.get::<NaiveDateTime, _>("created_at"),
+            "updated_at": project.get::<NaiveDateTime, _>("updated_at"),
+            "milestones": milestones,
+            "contracts": contracts
+        }));
+    }
+    let user = json!({
+        "id": user.get::<i64, _>("id"),
+        "name": user.get::<String, _>("name"),
+        "email": user.get::<String, _>("email"),
+        "preferred_locale": user.get::<String, _>("preferred_locale"),
+        "two_factor_enabled": user.get::<bool, _>("two_factor_enabled"),
+        "created_at": user.get::<NaiveDateTime, _>("created_at"),
+        "updated_at": user.get::<NaiveDateTime, _>("updated_at"),
+        "roles": roles
+    });
+    let mut response =
+        Json(json!({"data": {"user": user, "quotes": quotes, "projects": projects}}))
+            .into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

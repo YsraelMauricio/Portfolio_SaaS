@@ -921,6 +921,44 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await
     .unwrap();
     refresh_dashboard_metrics(&pool).await.unwrap();
+    let legacy_user_id: i64 =
+        sqlx::query_scalar("SELECT id FROM users WHERE email = 'legacy@example.test'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let export_quote_id: i64 = sqlx::query_scalar(
+        "INSERT INTO quotes (user_id, product_type_id, estimated_price_min, estimated_price_max, \
+         estimated_days_min, estimated_days_max, status, locale) \
+         VALUES ($1, 1, 350, 402.50, 5, 7, 'saved', 'en') RETURNING id",
+    )
+    .bind(legacy_user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let export_project_id: i64 = sqlx::query_scalar(
+        "INSERT INTO projects (quote_id, user_id, status) VALUES ($1, $2, 'in_development') RETURNING id",
+    )
+    .bind(export_quote_id)
+    .bind(legacy_user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_milestones (project_id, name, estimated_date, sort_order) \
+         VALUES ($1, 'Launch', current_date + 7, 1)",
+    )
+    .bind(export_project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO contracts (project_id, quote_snapshot, status) \
+         VALUES ($1, '{\"product_type_name\":\"Landing page\",\"price_usd\":402.5}', 'draft')",
+    )
+    .bind(export_project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let (status, dashboard_metrics) = response_json(
         &router,
         Request::get("/api/v1/admin/dashboard/metrics")
@@ -965,6 +1003,38 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(deleted_users["data"].as_array().unwrap().len(), 1);
     assert_eq!(deleted_users["data"][0]["name"], "Deleted User");
+    let (status, account_export) = response_json(
+        &router,
+        Request::get("/api/v1/account/export")
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        account_export["data"]["user"]["email"],
+        "legacy@example.test"
+    );
+    assert_eq!(
+        account_export["data"]["quotes"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        account_export["data"]["projects"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        account_export["data"]["projects"][0]["milestones"][0]["name"],
+        "Launch"
+    );
+    assert_eq!(
+        account_export["data"]["projects"][0]["contracts"][0]["quote_snapshot"]["product_type_name"],
+        "Landing page"
+    );
     let (status, empty_cv) = response_json(
         &router,
         Request::get("/api/v1/cv").body(Body::empty()).unwrap(),
@@ -1521,6 +1591,49 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(public_links["data"].as_array().unwrap().len(), 1);
     assert_eq!(public_links["data"][0]["key"], "linkedin");
+    let (status, delete_result, deletion_cookies) = response_json_and_headers(
+        &router,
+        Request::delete("/api/v1/account")
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .header("x-xsrf-token", &legacy_csrf)
+            .body(Body::from(
+                json!({"exit_survey_reason":"Project completed"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        delete_result["data"]["message"],
+        "Account scheduled for deletion"
+    );
+    assert!(
+        deletion_cookies
+            .iter()
+            .any(|cookie| cookie.starts_with("portfolio_session=;"))
+    );
+    let (status, deleted_user) = response_json(
+        &router,
+        Request::get("/api/v1/auth/user")
+            .header("cookie", format!("portfolio_session={legacy_session}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    assert!(deleted_user["errors"].is_array());
+    let (deleted_at, exit_reason): (Option<chrono::NaiveDateTime>, Option<String>) =
+        sqlx::query_as("SELECT deleted_at, exit_survey_reason FROM users WHERE id = $1")
+            .bind(legacy_user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(deleted_at.is_some());
+    assert_eq!(exit_reason.as_deref(), Some("Project completed"));
     for attempt in 0..5 {
         let (status, invalid) = response_json(
             &router,
