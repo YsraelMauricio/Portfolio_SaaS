@@ -365,6 +365,21 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .execute(&pool)
     .await
     .unwrap();
+    let portfolio_project_id: i64 = sqlx::query_scalar(
+        "INSERT INTO portfolio_projects (slug, technologies, is_this_platform, sort_order) \
+         VALUES ('portfolio-platform', '[\"Rust\", \"Next.js\"]', TRUE, 1) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO portfolio_project_translations (portfolio_project_id, locale, title, description, key_result) \
+         VALUES ($1, 'en', 'Portfolio Platform', 'A multilingual client portal.', '+40% conversion')",
+    )
+    .bind(portfolio_project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let redis = RedisClient::open(redis_url)
         .unwrap()
         .get_connection_manager()
@@ -423,6 +438,28 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         "Full article body."
     );
     assert_eq!(blog_post["data"]["comments"].as_array().unwrap().len(), 0);
+    let (status, public_portfolio) = response_json(
+        &router,
+        Request::get("/api/v1/portfolio?locale=en&tag=Rust")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(public_portfolio["data"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        public_portfolio["data"][0]["translations"][0]["title"],
+        "Portfolio Platform"
+    );
+    let (status, public_project) = response_json(
+        &router,
+        Request::get("/api/v1/portfolio/portfolio-platform?locale=en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(public_project["data"]["is_this_platform"], true);
 
     let (status, categories) = response_json(
         &router,
@@ -781,6 +818,93 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(admin_blog_posts["meta"]["total"], 1);
     assert_eq!(admin_blog_posts["data"][0]["author"]["name"], "Legacy User");
+    let (status, admin_portfolio) = response_json(
+        &router,
+        Request::get("/api/v1/admin/portfolio?locale=en")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(admin_portfolio["data"].as_array().unwrap().len(), 1);
+    assert_eq!(admin_portfolio["data"][0]["id"], portfolio_project_id);
+    let (status, created_project) = response_json(
+        &router,
+        Request::post("/api/v1/admin/portfolio")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "slug": "admin-created-project",
+                    "technologies": ["Rust", "Axum"],
+                    "demo_url": "https://example.test/demo",
+                    "repo_url": "https://github.com/example/project",
+                    "is_this_platform": false,
+                    "sort_order": 2,
+                    "translations": [{
+                        "locale": "en",
+                        "title": "Admin Project",
+                        "description": "Created through the admin API.",
+                        "key_result": "Faster delivery"
+                    }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(created_project["data"]["technologies"][0], "Rust");
+    let created_project_id = created_project["data"]["id"].as_i64().unwrap();
+    let (status, patched_project) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/portfolio/{created_project_id}"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "technologies": ["Rust", "PostgreSQL"],
+                    "translations": [{
+                        "locale": "en",
+                        "title": "Updated Admin Project",
+                        "description": "Updated from the admin API."
+                    }]
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(patched_project["data"]["technologies"][1], "PostgreSQL");
+    assert_eq!(
+        patched_project["data"]["translations"][0]["title"],
+        "Updated Admin Project"
+    );
+    let (status, deleted_project) = response_json(
+        &router,
+        Request::delete(format!("/api/v1/admin/portfolio/{created_project_id}"))
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::NO_CONTENT);
+    assert!(deleted_project.is_null());
+    let (status, deleted_project_admin) = response_json(
+        &router,
+        Request::get(format!("/api/v1/admin/portfolio/{created_project_id}"))
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(deleted_project_admin["data"]["deleted_at"].is_string());
     let (status, created_post) = response_json(
         &router,
         Request::post("/api/v1/admin/blog/posts")

@@ -2,6 +2,7 @@ mod auth;
 mod blog;
 mod content;
 mod errors;
+mod portfolio;
 mod quotes;
 
 use axum::{
@@ -82,6 +83,8 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/auth/user", get(auth::user))
                 .route("/profile-links", get(content::public_profile_links))
                 .route("/testimonials", get(content::public_testimonials))
+                .route("/portfolio", get(portfolio::public_projects))
+                .route("/portfolio/{slug}", get(portfolio::public_project))
                 .route(
                     "/testimonials",
                     axum::routing::post(content::store_testimonial),
@@ -113,6 +116,16 @@ pub fn build_router(state: AppState) -> Router {
                     get(blog::admin_post)
                         .patch(blog::update_admin_post)
                         .delete(blog::delete_admin_post),
+                )
+                .route(
+                    "/portfolio",
+                    get(portfolio::admin_projects).post(portfolio::create_admin_project),
+                )
+                .route(
+                    "/portfolio/{id}",
+                    get(portfolio::admin_project)
+                        .patch(portfolio::update_admin_project)
+                        .delete(portfolio::delete_admin_project),
                 )
                 .route("/profile-links", get(content::admin_profile_links))
                 .route(

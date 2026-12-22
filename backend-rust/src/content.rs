@@ -317,7 +317,7 @@ fn testimonial_row(row: sqlx::postgres::PgRow) -> Value {
     })
 }
 
-fn valid_external_url(value: &str) -> bool {
+pub(crate) fn valid_external_url(value: &str) -> bool {
     if value.is_empty() || value.chars().count() > 2048 {
         return false;
     }
