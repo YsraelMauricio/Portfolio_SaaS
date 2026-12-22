@@ -27,7 +27,7 @@ export default function AdminDeletedUsersPage() {
   if (error) {
     return (
       <div className="glass-card--light border border-red-200 dark:border-red-800 p-6">
-        <p className="text-red-600 dark:text-red-400 font-medium">{error}</p>
+        <p className="text-red-700 dark:text-red-400 font-medium">{error}</p>
       </div>
     );
   }

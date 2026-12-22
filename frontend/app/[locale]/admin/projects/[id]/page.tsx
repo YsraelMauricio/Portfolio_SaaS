@@ -136,7 +136,7 @@ export default function AdminProjectDetailPage() {
   if (error || !project) {
     return (
       <div className="glass-card--light border border-red-200 dark:border-red-800 p-6">
-        <p className="text-red-600 dark:text-red-400 font-medium">{error ?? 'Project not found'}</p>
+        <p className="text-red-700 dark:text-red-400 font-medium">{error ?? 'Project not found'}</p>
         <Link href="/admin/projects" className="mt-4 inline-block text-sm text-primary hover:underline">
           ← Back to Projects
         </Link>
@@ -175,7 +175,7 @@ export default function AdminProjectDetailPage() {
 
       {/* Action error */}
       {actionError && (
-        <div className="mt-4 glass-card--light border border-red-200 dark:border-red-800 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+        <div className="mt-4 glass-card--light border border-red-200 dark:border-red-800 px-4 py-3 text-sm text-red-700 dark:text-red-400">
           {actionError}
         </div>
       )}

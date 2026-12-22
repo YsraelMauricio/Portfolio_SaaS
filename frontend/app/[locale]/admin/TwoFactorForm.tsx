@@ -91,7 +91,7 @@ export default function TwoFactorForm({ initialMode }: { initialMode: TwoFactorM
           </div>
         )}
 
-        {error && <p className="mt-5 text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
+        {error && <p className="mt-5 text-sm text-red-700 dark:text-red-400" role="alert">{error}</p>}
         {loading ? (
           <p className="mt-6 text-sm text-text-muted" role="status">{t('loadingTwoFactor')}</p>
         ) : mode === 'setup' && !secret ? (

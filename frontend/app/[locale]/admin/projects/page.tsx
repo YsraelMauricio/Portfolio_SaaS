@@ -81,7 +81,7 @@ export default function AdminProjectsPage() {
       {/* Error */}
       {error && (
         <div className="mt-6 glass-card--light border border-red-200 dark:border-red-800 p-6">
-          <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
+          <p className="text-sm text-red-700 dark:text-red-400">{error}</p>
         </div>
       )}
 

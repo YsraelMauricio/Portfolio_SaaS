@@ -130,7 +130,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
         <div className="p-4 border-t border-[var(--glass-border)]">
           <div className="mb-3 px-4 py-2 text-sm text-text-muted truncate">{user.email}</div>
-          <button type="button" onClick={handleLogout} className="w-full px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-left">
+          <button type="button" onClick={handleLogout} className="w-full px-4 py-2 text-sm text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-left">
             {t('signOut')}
           </button>
         </div>

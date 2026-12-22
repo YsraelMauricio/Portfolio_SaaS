@@ -68,7 +68,7 @@ export default function AdminHomePage() {
         </div>
       ) : error ? (
         <div className="mt-8 glass-card--light border border-red-200 dark:border-red-800 p-6">
-          <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
+          <p className="text-sm text-red-700 dark:text-red-400">{error}</p>
         </div>
       ) : metrics ? (
         <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">

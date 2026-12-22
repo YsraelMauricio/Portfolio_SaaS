@@ -87,13 +87,13 @@ export default function AdminContractsPage() {
       </div>
 
       {error && (
-        <div className="mt-4 glass-card--light border border-red-200 dark:border-red-800 p-4 text-sm text-red-600 dark:text-red-400">
+        <div className="mt-4 glass-card--light border border-red-200 dark:border-red-800 p-4 text-sm text-red-700 dark:text-red-400">
           {error}
         </div>
       )}
 
       {actionError && (
-        <div className="mt-4 glass-card--light border border-red-200 dark:border-red-800 px-4 py-3 text-sm text-red-600 dark:text-red-400">
+        <div className="mt-4 glass-card--light border border-red-200 dark:border-red-800 px-4 py-3 text-sm text-red-700 dark:text-red-400">
           {actionError}
         </div>
       )}

@@ -81,7 +81,7 @@ export default function BlogDetailClient() {
       <div className="min-h-dvh bg-bg">
         <div className="max-w-3xl mx-auto px-6 py-16">
           <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-6">
-            <p className="text-red-600 dark:text-red-400 font-medium">{error ?? 'Post not found'}</p>
+            <p className="text-red-700 dark:text-red-400 font-medium">{error ?? 'Post not found'}</p>
             <Link href="/blog" className="mt-4 inline-block text-sm text-primary hover:underline">
               {t('backToBlog')}
             </Link>
@@ -203,7 +203,7 @@ export default function BlogDetailClient() {
             ) : (
               <form onSubmit={handleSubmitComment} className="mt-4 space-y-4">
                 {commentError && (
-                  <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg px-4 py-3 text-sm text-red-600 dark:text-red-400">
+                  <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg px-4 py-3 text-sm text-red-700 dark:text-red-400">
                     {commentError}
                   </div>
                 )}

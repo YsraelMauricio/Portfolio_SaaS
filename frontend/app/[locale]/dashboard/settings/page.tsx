@@ -70,7 +70,7 @@ export default function DashboardSettingsPage() {
 
         {/* Danger zone */}
         <div className="glass-card--light border border-red-200 dark:border-red-900/50 p-6">
-          <h2 className="text-lg font-semibold text-red-600 dark:text-red-400 mb-2">
+          <h2 className="text-lg font-semibold text-red-700 dark:text-red-400 mb-2">
             Danger Zone
           </h2>
           <p className="text-sm text-text-muted mb-4">

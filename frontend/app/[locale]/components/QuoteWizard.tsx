@@ -224,7 +224,7 @@ export default function QuoteWizard() {
     return (
       <div className="max-w-md mx-auto py-20 text-center">
         <div className="glass-card--light border border-red-200 dark:border-red-800 p-6">
-          <p className="text-red-600 dark:text-red-400 font-medium">{tc('error')}</p>
+          <p className="text-red-700 dark:text-red-400 font-medium">{tc('error')}</p>
           <p className="text-sm text-red-500 dark:text-red-300 mt-1">{error}</p>
           <button
             type="button"
@@ -253,7 +253,7 @@ export default function QuoteWizard() {
 
       {/* Error banner (non-blocking) */}
       {error && categories.length > 0 && (
-        <div className="mb-6 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 rounded-lg px-4 py-3 text-sm">
+        <div className="mb-6 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 rounded-lg px-4 py-3 text-sm">
           {error}
           <button
             type="button"

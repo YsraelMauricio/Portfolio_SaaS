@@ -55,7 +55,7 @@ export default function PortfolioListPage() {
       <div className="min-h-dvh bg-bg">
         <div className="max-w-5xl mx-auto px-6 py-16">
           <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-6">
-            <p className="text-red-600 dark:text-red-400 font-medium">{error}</p>
+            <p className="text-red-700 dark:text-red-400 font-medium">{error}</p>
           </div>
         </div>
       </div>

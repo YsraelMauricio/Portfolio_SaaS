@@ -11,6 +11,10 @@ test('public portfolio renders in English and Spanish and passes an accessibilit
   const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   expect(results.violations.map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(', ')).join('; ')})`)).toEqual([]);
 
+  await page.getByRole('button', { name: 'Switch to light mode' }).click();
+  const lightResults = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(lightResults.violations.map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(', ')).join('; ')})`)).toEqual([]);
+
   await page.getByRole('button', { name: 'ES Language' }).click();
   await expect(page).toHaveURL(/\/es\/portfolio$/);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
