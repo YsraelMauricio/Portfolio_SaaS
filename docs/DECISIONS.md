@@ -67,3 +67,11 @@
 ### D16 — Full admin CRUD for the quote engine's structure, not just price edits on existing entries
 **Alternatives considered:** the original scope, which only let the admin edit an existing modifier's price/time (sufficient for the quarterly recalibration loop, D15).
 **Why:** found by directly asking "could I add a whole new category later without touching code" — the honest answer at the time was no. Since `service_categories`/`product_types`/`modifier_groups`/`modifiers` were already proper database tables (not hardcoded), completing the missing CRUD endpoints was a pure gap-fill, not a redesign — closing it now, before any code exists, costs nothing extra.
+
+### D17 — Replace the platform backend with Rust and Axum
+**Alternatives considered:** keep Laravel and repair the current implementation; introduce Rust only for selected services; replace the whole backend.
+**Decision:** replace the platform's Laravel backend with a Rust/Axum backend, preserving the existing product behavior and versioned API. This is a deliberate portfolio architecture change intended to demonstrate Rust backend engineering as a core part of this project. PostgreSQL data and uploaded media must survive the cutover. The frontend, database, Redis, and self-hosted support services remain in the product; Laravel-specific Reverb is replaced by a Rust WebSocket implementation.
+**Compatibility rule:** `/api/v1` remains the frontend contract. Where current code and API documentation disagree, first record and test the current frontend-used behavior, then update the specification before changing implementation.
+
+### D18 — Zero-cost development and chatbot operation
+**Decision:** development and testing use free/open-source software, self-hosted services, provider sandboxes, or provider plans that have no payment method and cannot fall through to paid usage. The chatbot uses only a verified free plan; when its quota or availability is exhausted, it fails safely and offers human escalation. No paid provider cascade is permitted.

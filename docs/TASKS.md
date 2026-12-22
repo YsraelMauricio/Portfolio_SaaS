@@ -138,6 +138,26 @@
 - [x] P8-10: Write backend tests for Phase 8 items (seeder, backup job, quarterly reminder)
 - [x] P8-11: **Exit check:** 204 tests passing (1099 assertions), `tsc --noEmit` clean, `npm run build` generates 45 pages, SEO metadata on all page types, sitemap.xml/robots.txt accessible, staging docker-compose config valid, `is_test` seed data present, quarterly feedback-loop reminder confirmed working
 
+## Phase 9 — Rust backend migration, admin recovery & full regression
+
+This phase supersedes Laravel-specific implementation tasks while preserving the documented product scope and PostgreSQL data. Every task gets its own specialist branch and commit. A task is checked only after its tests pass, its PR is reviewed, and the approved change has merged.
+
+- [ ] P9-1: Orchestrator — run a reproducible defect audit of public, client, and admin flows; record each defect with steps, expected result, and regression test. Baseline findings and known environment limits are tracked in [`DEFECT_AUDIT.md`](DEFECT_AUDIT.md); defects remain open until their regression checks pass.
+- [ ] P9-2: Docs/Tests — update project architecture, API/auth contract, security rules, tests, plan, agent prompts, and task ownership for Rust/Axum and zero-cost tooling (D17/D18).
+- [ ] P9-3: Backend — create the Rust/Axum service skeleton, configuration loading, health/readiness endpoints, shared error envelope, tracing, and API router structure.
+- [ ] P9-4: Database — port the PostgreSQL schema to versioned SQL migrations; prove fresh install and upgrade/restore preserve records, constraints, media references, and signed snapshots.
+- [ ] P9-5: Backend + Security — port registration, cookie/CSRF auth, OAuth, roles, 2FA, account export/deletion, and anonymization; pass permission and security tests.
+- [ ] P9-6: Backend + Database — port quote calculation, public quote data, quote saving, admin quote CRUD, exact rate limits, and quote-engine regression tests.
+- [ ] P9-7: Backend + Security — port projects, contracts, all payment providers, signed webhooks, idempotency, and the contract-before-payment order; use only sandbox/test flows.
+- [ ] P9-8: Backend — port maintenance, settings, CV/media upload and download, profile links, deleted-user views, dashboard metrics, and recalibration.
+- [ ] P9-9: Backend — port public and admin blog, portfolio, testimonials, comments, translations, and moderation endpoints.
+- [ ] P9-10: Backend — port chatbot persistence, Groq free-plan streaming, Rust WebSockets, escalation, and safe rate-limit/provider failure behavior; no paid fallback.
+- [ ] P9-11: Backend + DevOps — port scheduled and queued work, backups, stale-chat closure, anonymization, and quarterly reminder jobs to Rust worker/scheduler processes.
+- [ ] P9-12: Frontend — restore the Índigo Profundo system across all pages, self-host fonts, fix light/dark mesh and glass treatments, responsive layouts, and accessibility.
+- [ ] P9-13: Frontend — audit and fix every admin screen and client dashboard flow against API_SPEC.md; add route guards, form/error/loading coverage, and browser regression tests.
+- [ ] P9-14: DevOps — replace PHP-FPM/Reverb/Composer CI with Rust build/runtime and WebSockets; update nginx, Compose, staging, Dependabot, health checks, and free/self-hosted service images.
+- [ ] P9-15: Docs/Tests + Reviewer — pass the full API, database, security, frontend, admin, accessibility, and staging regression matrix; resolve every defect in scope and obtain Reviewer approval (plus Security approval where required).
+
 ---
 
 *Phases 2-8 stay at this level of detail — deliberately not fully broken down yet, per `PLAN.md`'s own note that granular detail gets added when a phase is actually next, not months in advance.*
