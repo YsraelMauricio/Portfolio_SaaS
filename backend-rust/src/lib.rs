@@ -1,4 +1,5 @@
 mod auth;
+mod content;
 mod errors;
 mod quotes;
 
@@ -78,6 +79,12 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/auth/login", axum::routing::post(auth::login))
                 .route("/auth/logout", axum::routing::post(auth::logout))
                 .route("/auth/user", get(auth::user))
+                .route("/profile-links", get(content::public_profile_links))
+                .route("/testimonials", get(content::public_testimonials))
+                .route(
+                    "/testimonials",
+                    axum::routing::post(content::store_testimonial),
+                )
                 .route("/quotes/categories", get(quotes::categories))
                 .route("/quotes/product-types", get(quotes::product_types))
                 .route("/quotes/modifiers", get(quotes::modifiers))
@@ -85,6 +92,24 @@ pub fn build_router(state: AppState) -> Router {
                 .route(
                     "/quotes/next-available-start-date",
                     get(quotes::next_available_start_date),
+                ),
+        )
+        .nest(
+            "/api/v1/admin",
+            Router::new()
+                .route("/profile-links", get(content::admin_profile_links))
+                .route(
+                    "/profile-links",
+                    axum::routing::patch(content::update_profile_links),
+                )
+                .route("/testimonials", get(content::admin_testimonials))
+                .route(
+                    "/testimonials/{id}/approve",
+                    axum::routing::patch(content::approve_testimonial),
+                )
+                .route(
+                    "/testimonials/{id}/reject",
+                    axum::routing::patch(content::reject_testimonial),
                 ),
         )
         .route("/health/live", get(live))

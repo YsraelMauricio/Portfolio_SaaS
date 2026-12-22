@@ -2,6 +2,7 @@ use axum::{body::Body, http::Request};
 use portfolio_saas::{AppState, build_router};
 use redis::Client as RedisClient;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 
@@ -136,6 +137,14 @@ async fn seed(pool: &PgPool) -> (i64, i64, i64, i64) {
     .execute(pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO profile_links (key, url, visible, sort_order) \
+         VALUES ('github', 'https://github.com/example', TRUE, 1), \
+                ('linkedin', 'https://linkedin.com/in/example', FALSE, 2)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     (category_id, product_id, full_stack_id, ux_basic_id)
 }
 
@@ -218,6 +227,32 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "CREATE TABLE projects (id BIGSERIAL PRIMARY KEY, quote_id BIGINT REFERENCES quotes(id) ON DELETE SET NULL, \
+         user_id BIGINT NOT NULL REFERENCES users(id), status VARCHAR(255) NOT NULL, \
+         is_test BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT now(), \
+         updated_at TIMESTAMP NOT NULL DEFAULT now())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE profile_links (id BIGSERIAL PRIMARY KEY, key VARCHAR(255) NOT NULL, url VARCHAR(255) NOT NULL, \
+         visible BOOLEAN NOT NULL, sort_order INTEGER NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now(), \
+         updated_at TIMESTAMP NOT NULL DEFAULT now())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE testimonials (id BIGSERIAL PRIMARY KEY, client_name VARCHAR(255) NOT NULL, \
+         company_role VARCHAR(255), content TEXT NOT NULL, rating SMALLINT, \
+         project_id BIGINT REFERENCES projects(id) ON DELETE SET NULL, avatar_media_id BIGINT REFERENCES media(id) ON DELETE SET NULL, \
+         status VARCHAR(255) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("CREATE TABLE contracts (id BIGSERIAL PRIMARY KEY, quote_snapshot JSONB NOT NULL)")
         .execute(&pool)
         .await
@@ -262,6 +297,12 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .unwrap();
     sqlx::raw_sql(include_str!(
         "../migrations/20260802000000_browser_auth.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../migrations/20260803000000_admin_session_verification.sql"
     ))
     .execute(&pool)
     .await
@@ -324,6 +365,26 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         .as_nanos();
     let login_rate_ip = format!("auth-integration-{run_id}");
     let quote_rate_ip = format!("quote-integration-{run_id}");
+
+    let (status, public_links) = response_json(
+        &router,
+        Request::get("/api/v1/profile-links")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(public_links["data"].as_array().unwrap().len(), 1);
+    assert_eq!(public_links["data"][0]["key"], "github");
+    let (status, public_testimonials) = response_json(
+        &router,
+        Request::get("/api/v1/testimonials")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(public_testimonials["data"].as_array().unwrap().len(), 0);
 
     let (status, categories) = response_json(
         &router,
@@ -488,6 +549,16 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(current_user["data"]["email"], "quote-tester@example.test");
+    let (status, client_admin_denied) = response_json(
+        &router,
+        Request::get("/api/v1/admin/profile-links")
+            .header("cookie", format!("portfolio_session={session_cookie}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    assert!(client_admin_denied["errors"].is_array());
     let (status, _, refreshed_csrf_cookies) = response_json_and_headers(
         &router,
         Request::get("/sanctum/csrf-cookie")
@@ -568,6 +639,7 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(legacy_login["data"]["user"]["email"], "legacy@example.test");
+    let legacy_session = response_cookie(&legacy_cookies, "portfolio_session");
     assert!(
         sqlx::query_scalar::<_, String>(
             "SELECT password FROM users WHERE email = 'legacy@example.test'",
@@ -582,6 +654,130 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
             .iter()
             .any(|cookie| cookie.starts_with("portfolio_session=") && cookie.contains("HttpOnly"))
     );
+    let (status, submitted_testimonial, _) = response_json_and_headers(
+        &router,
+        Request::post("/api/v1/testimonials")
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .header("x-xsrf-token", &legacy_csrf)
+            .body(Body::from(
+                json!({
+                    "client_name": "Legacy User",
+                    "company_role": "Founder",
+                    "content": "Clear communication and excellent delivery.",
+                    "rating": 5
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(submitted_testimonial["data"]["status"], "pending");
+
+    let admin_id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (name, email, password, two_factor_enabled) \
+         VALUES ('Admin User', 'admin@example.test', NULL, TRUE) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id) \
+         SELECT id, $1, $2 FROM roles WHERE name = 'admin' AND guard_name = 'web'",
+    )
+    .bind("App\\Models\\User")
+    .bind(admin_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let admin_token = "a1".repeat(32);
+    let admin_csrf = "b2".repeat(32);
+    sqlx::query(
+        "INSERT INTO browser_sessions (token_hash, csrf_hash, user_id, expires_at, two_factor_verified_at) \
+         VALUES ($1, $2, $3, now() + INTERVAL '1 hour', now())",
+    )
+    .bind(Sha256::digest(admin_token.as_bytes()).to_vec())
+    .bind(Sha256::digest(admin_csrf.as_bytes()).to_vec())
+    .bind(admin_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let admin_cookie = format!("portfolio_session={admin_token}; XSRF-TOKEN={admin_csrf}");
+    let (status, admin_links) = response_json(
+        &router,
+        Request::get("/api/v1/admin/profile-links")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(admin_links["data"].as_array().unwrap().len(), 2);
+    let (status, admin_queue) = response_json(
+        &router,
+        Request::get("/api/v1/admin/testimonials?status=pending")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(admin_queue["data"].as_array().unwrap().len(), 1);
+    let testimonial_id = submitted_testimonial["data"]["id"].as_i64().unwrap();
+    let (status, approved_testimonial) = response_json(
+        &router,
+        Request::patch(format!(
+            "/api/v1/admin/testimonials/{testimonial_id}/approve"
+        ))
+        .header("cookie", &admin_cookie)
+        .header("x-xsrf-token", &admin_csrf)
+        .body(Body::empty())
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(approved_testimonial["data"]["status"], "approved");
+    let (status, public_testimonials) = response_json(
+        &router,
+        Request::get("/api/v1/testimonials")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(public_testimonials["data"].as_array().unwrap().len(), 1);
+    let (status, patched_links) = response_json(
+        &router,
+        Request::patch("/api/v1/admin/profile-links")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"links": [
+                    {"id": 1, "url": "https://github.com/new", "visible": false, "sort_order": 2},
+                    {"id": 2, "url": "https://linkedin.com/in/new", "visible": true, "sort_order": 1}
+                ]})
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(patched_links["data"][0]["key"], "linkedin");
+    let (status, public_links) = response_json(
+        &router,
+        Request::get("/api/v1/profile-links")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(public_links["data"].as_array().unwrap().len(), 1);
+    assert_eq!(public_links["data"][0]["key"], "linkedin");
     for attempt in 0..5 {
         let (status, invalid) = response_json(
             &router,

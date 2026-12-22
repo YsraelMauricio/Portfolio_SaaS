@@ -68,9 +68,14 @@ struct UserRow {
 }
 
 #[derive(Debug, FromRow)]
-struct SessionRow {
-    user_id: i64,
-    csrf_hash: Vec<u8>,
+pub(crate) struct SessionRow {
+    pub(crate) user_id: i64,
+    pub(crate) csrf_hash: Vec<u8>,
+}
+
+#[derive(Debug, FromRow)]
+pub(crate) struct AdminSession {
+    pub(crate) csrf_hash: Vec<u8>,
 }
 
 pub(crate) async fn csrf_cookie(
@@ -312,7 +317,7 @@ fn csrf_pair(headers: &HeaderMap) -> Result<String, ApiError> {
     Ok(cookie)
 }
 
-async fn authenticated_session(
+pub(crate) async fn authenticated_session(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<SessionRow, ApiError> {
@@ -324,6 +329,30 @@ async fn authenticated_session(
         .bind(hash_token(&token))
         .execute(&state.db)
         .await?;
+    Ok(session)
+}
+
+pub(crate) async fn require_admin_2fa(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AdminSession, ApiError> {
+    let token = cookie_value(headers, SESSION_COOKIE).ok_or(ApiError::Unauthorized)?;
+    let session = sqlx::query_as::<_, AdminSession>(
+        "SELECT s.csrf_hash FROM browser_sessions s \
+         JOIN users u ON u.id = s.user_id \
+         JOIN model_has_roles mr ON mr.model_id = u.id AND mr.model_type = $2 \
+         JOIN roles r ON r.id = mr.role_id \
+         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.deleted_at IS NULL \
+         AND r.name = 'admin' AND r.guard_name = 'web' AND u.two_factor_enabled = TRUE \
+         AND s.two_factor_verified_at > now() - INTERVAL '12 hours'",
+    )
+    .bind(hash_token(&token))
+    .bind(LARAVEL_USER_TYPE)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| {
+        ApiError::Forbidden("Administrator access requires an active 2FA verification.".into())
+    })?;
     Ok(session)
 }
 
@@ -342,7 +371,18 @@ async fn lookup_session(state: &AppState, token: &str) -> Result<Option<SessionR
     .map_err(ApiError::from)
 }
 
-fn verify_session_csrf(headers: &HeaderMap, session: &SessionRow) -> Result<(), ApiError> {
+pub(crate) fn verify_session_csrf(
+    headers: &HeaderMap,
+    session: &SessionRow,
+) -> Result<(), ApiError> {
+    let token = csrf_pair(headers)?;
+    verify_session_csrf_value(&session.csrf_hash, &token)
+}
+
+pub(crate) fn verify_admin_csrf(
+    headers: &HeaderMap,
+    session: &AdminSession,
+) -> Result<(), ApiError> {
     let token = csrf_pair(headers)?;
     verify_session_csrf_value(&session.csrf_hash, &token)
 }
