@@ -1,5 +1,5 @@
 use axum::{body::Body, http::Request};
-use portfolio_saas::{AppState, build_router};
+use portfolio_saas::{AppState, build_router, refresh_dashboard_metrics};
 use redis::Client as RedisClient;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -241,6 +241,8 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     sqlx::query(
         "CREATE TABLE projects (id BIGSERIAL PRIMARY KEY, quote_id BIGINT REFERENCES quotes(id) ON DELETE SET NULL, \
          user_id BIGINT NOT NULL REFERENCES users(id), status VARCHAR(255) NOT NULL, \
+         actual_start_date DATE, confirmed_delivery_date DATE, actual_delivery_date DATE, \
+         paused_days INTEGER NOT NULL DEFAULT 0, scope_changed BOOLEAN NOT NULL DEFAULT FALSE, \
          is_test BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT now(), \
          updated_at TIMESTAMP NOT NULL DEFAULT now())",
     )
@@ -264,7 +266,13 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("CREATE TABLE contracts (id BIGSERIAL PRIMARY KEY, quote_snapshot JSONB NOT NULL)")
+    sqlx::query(
+        "CREATE TABLE contracts (id BIGSERIAL PRIMARY KEY, project_id BIGINT NOT NULL REFERENCES projects(id), \
+         quote_snapshot JSONB NOT NULL, status VARCHAR(255) NOT NULL, documenso_document_id VARCHAR(255), \
+         generated_at TIMESTAMP, approved_by_admin_at TIMESTAMP, sent_at TIMESTAMP, signed_at TIMESTAMP, \
+         cancelled_at TIMESTAMP, pdf_media_id BIGINT, is_test BOOLEAN NOT NULL DEFAULT FALSE, \
+         created_at TIMESTAMP NOT NULL DEFAULT now(), updated_at TIMESTAMP NOT NULL DEFAULT now())",
+    )
         .execute(&pool)
         .await
         .unwrap();
@@ -286,6 +294,10 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO projects (quote_id, user_id, status) VALUES (1, 1, 'submitted')")
+        .execute(&pool)
+        .await
+        .unwrap();
     let frozen_snapshot = json!({
         "product_type_name": "Legacy Landing Page",
         "price_usd": 402.5,
@@ -294,11 +306,13 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         "modifiers": ["Full stack"],
         "technologies": ["Next.js"]
     });
-    sqlx::query("INSERT INTO contracts (quote_snapshot) VALUES ($1)")
-        .bind(&frozen_snapshot)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO contracts (project_id, quote_snapshot, status) VALUES (1, $1, 'draft')",
+    )
+    .bind(&frozen_snapshot)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     sqlx::raw_sql(include_str!(
         "../migrations/20260801000000_core_quote_schema.sql"
@@ -827,6 +841,130 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await
     .unwrap();
     let admin_cookie = format!("portfolio_session={admin_token}; XSRF-TOKEN={admin_csrf}");
+    let development_project_ids = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO projects (user_id, status, is_test) VALUES ($1, 'in_development', FALSE), \
+         ($1, 'in_development', FALSE), ($1, 'in_development', TRUE) RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(development_project_ids.len(), 3);
+    let delivered_project_id: i64 = sqlx::query_scalar(
+        "INSERT INTO projects (user_id, status, actual_start_date, actual_delivery_date) \
+         VALUES ($1, 'delivered', current_date - 30, current_date - 5) RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO projects (user_id, status) VALUES ($1, 'submitted')")
+        .bind(admin_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pending_contract_id: i64 = sqlx::query_scalar(
+        "INSERT INTO contracts (project_id, quote_snapshot, status) \
+         VALUES ($1, '{\"product_type_name\":\"Portal\",\"price_usd\":1500}', 'draft') RETURNING id",
+    )
+    .bind(development_project_ids[0])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO payments (project_id, contract_id, amount_usd, method, status, is_test) \
+         VALUES ($1, $2, 1500, 'bank_transfer', 'confirmed', FALSE), \
+         ($1, $2, 5000, 'bank_transfer', 'confirmed', TRUE)",
+    )
+    .bind(delivered_project_id)
+    .bind(pending_contract_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO quotes (user_id, product_type_id, estimated_price_min, estimated_price_max, \
+         estimated_days_min, estimated_days_max, status, is_test, locale) \
+         VALUES ($1, 1, 350, 402.50, 5, 7, 'sent_as_lead', FALSE, 'en')",
+    )
+    .bind(admin_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let recalibration_project_id: i64 = sqlx::query_scalar(
+        "INSERT INTO projects (user_id, status, confirmed_delivery_date, actual_delivery_date, scope_changed) \
+         VALUES ($1, 'delivered', current_date - 10, current_date + 5, FALSE) RETURNING id",
+    )
+    .bind(admin_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO contracts (project_id, quote_snapshot, status, signed_at, is_test) \
+         VALUES ($1, '{\"product_type_name\":\"E-commerce\",\"price_usd\":3000}', 'signed', now(), FALSE)",
+    )
+    .bind(recalibration_project_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (name, email, password, deleted_at) VALUES \
+         ('Deleted User', 'deleted@example.test', NULL, now() - INTERVAL '1 day')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (name, email, password, deleted_at, anonymized_at) VALUES \
+         ('Anonymized User', 'anonymous@example.test', NULL, now() - INTERVAL '30 days', now())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    refresh_dashboard_metrics(&pool).await.unwrap();
+    let (status, dashboard_metrics) = response_json(
+        &router,
+        Request::get("/api/v1/admin/dashboard/metrics")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        dashboard_metrics["data"]["projects_by_status"]["in_development"],
+        2
+    );
+    assert_eq!(
+        dashboard_metrics["data"]["projects_by_status"]["delivered"],
+        2
+    );
+    assert_eq!(dashboard_metrics["data"]["total_revenue"], 1500.0);
+    assert_eq!(dashboard_metrics["data"]["pending_contracts"], 1);
+    assert_eq!(dashboard_metrics["data"]["new_leads_this_month"], 1);
+    assert_eq!(dashboard_metrics["data"]["average_delivery_days"], 25.0);
+    let (status, recalibration) = response_json(
+        &router,
+        Request::get("/api/v1/admin/dashboard/recalibration")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(recalibration["data"].as_array().unwrap().len(), 1);
+    assert_eq!(recalibration["data"][0]["product_type_name"], "E-commerce");
+    assert_eq!(recalibration["data"][0]["deviation_days"], 15);
+    let (status, deleted_users) = response_json(
+        &router,
+        Request::get("/api/v1/admin/deleted-users")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(deleted_users["data"].as_array().unwrap().len(), 1);
+    assert_eq!(deleted_users["data"][0]["name"], "Deleted User");
     let (status, empty_cv) = response_json(
         &router,
         Request::get("/api/v1/cv").body(Body::empty()).unwrap(),

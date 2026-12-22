@@ -1,6 +1,6 @@
 use std::{env, net::SocketAddr, time::Duration};
 
-use portfolio_saas::{AppState, build_router};
+use portfolio_saas::{AppState, build_router, refresh_dashboard_metrics};
 use redis::Client as RedisClient;
 use sqlx::postgres::PgPoolOptions;
 use tokio::{signal, time::interval};
@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match env::args().nth(1).as_deref().unwrap_or("serve") {
         "serve" => serve().await?,
         "worker" => wait_for_shutdown("worker").await,
-        "scheduler" => wait_for_shutdown("scheduler").await,
+        "scheduler" => scheduler().await?,
         unknown => {
             return Err(format!(
                 "unknown command `{unknown}`; expected serve, worker, or scheduler"
@@ -72,6 +72,33 @@ async fn wait_for_shutdown(process: &'static str) {
             _ = shutdown_signal() => break,
         }
     }
+}
+
+async fn scheduler() -> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect(&database_url()?)
+        .await?;
+    sqlx::migrate!().run(&pool).await?;
+    if let Err(error) = refresh_dashboard_metrics(&pool).await {
+        tracing::error!(%error, "initial dashboard metrics refresh failed");
+    }
+    info!("scheduler is refreshing dashboard metrics every minute");
+    let mut refresh = interval(Duration::from_secs(60));
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            _ = refresh.tick() => {
+                if let Err(error) = refresh_dashboard_metrics(&pool).await {
+                    tracing::error!(%error, "dashboard metrics refresh failed");
+                }
+            }
+            _ = &mut shutdown => break,
+        }
+    }
+    Ok(())
 }
 
 fn database_url() -> Result<String, Box<dyn std::error::Error>> {

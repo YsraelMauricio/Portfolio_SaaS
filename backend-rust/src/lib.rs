@@ -1,3 +1,4 @@
+mod admin_dashboard;
 mod admin_quotes;
 mod auth;
 mod blog;
@@ -23,6 +24,7 @@ use tower_http::{
 };
 use url::Url;
 
+pub use admin_dashboard::refresh_dashboard_metrics;
 pub use errors::ApiError;
 
 #[derive(Clone)]
@@ -171,6 +173,12 @@ pub fn build_router(state: AppState) -> Router {
                     "/quotes/modifiers/{id}",
                     axum::routing::patch(admin_quotes::update_modifier),
                 )
+                .route("/dashboard/metrics", get(admin_dashboard::metrics))
+                .route(
+                    "/dashboard/recalibration",
+                    get(admin_dashboard::recalibration),
+                )
+                .route("/deleted-users", get(admin_dashboard::deleted_users))
                 .route(
                     "/cv",
                     axum::routing::post(media::upload_cv)
