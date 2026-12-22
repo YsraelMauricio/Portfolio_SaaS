@@ -48,6 +48,17 @@ fn response_cookie(cookies: &[String], name: &str) -> String {
         .expect("response contains the requested cookie")
 }
 
+fn multipart_upload(filename: &str, mime_type: &str, content: &[u8]) -> (String, Vec<u8>) {
+    let boundary = "portfolio-test-boundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {mime_type}\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(content);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (boundary.to_owned(), body)
+}
+
 async fn seed(pool: &PgPool) -> (i64, i64, i64, i64) {
     sqlx::query("TRUNCATE quote_modifiers, quotes, modifiers, modifier_groups, product_types, service_categories, users, settings RESTART IDENTITY CASCADE")
         .execute(pool)
@@ -816,6 +827,125 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await
     .unwrap();
     let admin_cookie = format!("portfolio_session={admin_token}; XSRF-TOKEN={admin_csrf}");
+    let (status, empty_cv) = response_json(
+        &router,
+        Request::get("/api/v1/cv").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(empty_cv["data"].is_null());
+    let missing_cv_download = router
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/cv/download")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        missing_cv_download.status(),
+        axum::http::StatusCode::NOT_FOUND
+    );
+    let (boundary, upload_body) = multipart_upload(
+        "portfolio-cv.pdf",
+        "application/pdf",
+        b"%PDF-1.7\nA public CV test fixture.\n",
+    );
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/admin/cv")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .header("cookie", &admin_cookie)
+                .header("x-xsrf-token", &admin_csrf)
+                .body(Body::from(upload_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+    let upload_response = serde_json::from_slice::<Value>(
+        &http_body_util::BodyExt::collect(response.into_body())
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(upload_response["data"]["file_name"], "portfolio-cv.pdf");
+    let cv_media_id = upload_response["data"]["id"].as_i64().unwrap();
+    let private_cv_media = router
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/media/{cv_media_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(private_cv_media.status(), axum::http::StatusCode::NOT_FOUND);
+    let (status, cv_metadata) = response_json(
+        &router,
+        Request::get("/api/v1/cv").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(cv_metadata["data"]["size_bytes"], 35);
+    let downloaded_cv = router
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/cv/download")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(downloaded_cv.status(), axum::http::StatusCode::OK);
+    assert_eq!(downloaded_cv.headers()["content-type"], "application/pdf");
+    let downloaded_bytes = http_body_util::BodyExt::collect(downloaded_cv.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    assert!(downloaded_bytes.starts_with(b"%PDF-1.7"));
+    let (boundary, replacement_body) = multipart_upload(
+        "updated-cv.pdf",
+        "application/pdf",
+        b"%PDF-2.0\nReplacement CV fixture.\n",
+    );
+    let replacement = router
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/admin/cv")
+                .header(
+                    "content-type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .header("cookie", &admin_cookie)
+                .header("x-xsrf-token", &admin_csrf)
+                .body(Body::from(replacement_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replacement.status(), axum::http::StatusCode::CREATED);
+    let (status, replacement_metadata) = response_json(
+        &router,
+        Request::get("/api/v1/cv").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(replacement_metadata["data"]["file_name"], "updated-cv.pdf");
+    let active_cv_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM media WHERE model_type = 'App\\Models\\Cv' \
+         AND model_id = 1 AND collection_name = 'cv'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(active_cv_rows, 1);
     let (status, private_settings) = response_json(
         &router,
         Request::get("/api/v1/admin/settings")

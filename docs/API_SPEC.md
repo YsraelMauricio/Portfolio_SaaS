@@ -147,7 +147,7 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 | GET | `/cv` | Metadata: `{ file_name, updated_at, size_bytes }` — for the download card (section 23 of `PROJECT_SPEC.md`), no embedded viewer |
 | GET | `/cv/download` | Serves the binary from `media` |
 | POST | `/admin/cv` | 🔒👑 Replaces the active file |
-| GET | `/media/{id}` | Public only for the `blog_image` and `portfolio_image` collections; all other collections return 404 here. Payment proofs and signed contracts use their authorized endpoints and never expose a storage path. |
+| GET | `/media/{id}` | Public only for `blog_image` and `portfolio_image` collections, and for legacy Spatie `featured_image` media only when linked to a non-deleted portfolio project or a published, non-deleted blog post. Other collections return 404. Payment proofs, CV files, and signed contracts use their authorized endpoints and never expose a storage path. |
 
 ---
 

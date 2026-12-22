@@ -2,6 +2,7 @@ mod auth;
 mod blog;
 mod content;
 mod errors;
+mod media;
 mod portfolio;
 mod quotes;
 mod settings;
@@ -84,6 +85,9 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/auth/user", get(auth::user))
                 .route("/profile-links", get(content::public_profile_links))
                 .route("/settings/public", get(settings::public_settings))
+                .route("/cv", get(media::cv_metadata))
+                .route("/cv/download", get(media::cv_download))
+                .route("/media/{id}", get(media::public_media))
                 .route("/testimonials", get(content::public_testimonials))
                 .route("/portfolio", get(portfolio::public_projects))
                 .route("/portfolio/{slug}", get(portfolio::public_project))
@@ -135,6 +139,11 @@ pub fn build_router(state: AppState) -> Router {
                     get(settings::admin_settings).patch(settings::update_admin_settings),
                 )
                 .route(
+                    "/cv",
+                    axum::routing::post(media::upload_cv)
+                        .layer(axum::extract::DefaultBodyLimit::max(11 * 1024 * 1024)),
+                )
+                .route(
                     "/profile-links",
                     axum::routing::patch(content::update_profile_links),
                 )
@@ -155,7 +164,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/health/live", get(live))
         .route("/health/ready", get(ready))
-        .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(12 * 1024 * 1024))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
