@@ -1,6 +1,11 @@
 import type { MetadataRoute } from 'next';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://backend:8000/api/v1';
+export const revalidate = 0;
+
+const API_URL =
+  process.env.SERVER_API_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  'http://backend:8000/api/v1';
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://ysraelmauricio.com';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -29,9 +34,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // Dynamic blog posts
   try {
-    const blogRes = await fetch(`${API_URL}/blog/posts?limit=100`, {
+    const blogRes = await fetch(`${API_URL}/blog/posts`, {
+      cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
+    if (!blogRes.ok) throw new Error(`Blog sitemap request failed with ${blogRes.status}`);
     const blogJson = await blogRes.json();
     const posts = blogJson?.data || blogJson || [];
 
@@ -58,9 +65,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
 
   // Dynamic portfolio projects
   try {
-    const portfolioRes = await fetch(`${API_URL}/portfolio?limit=100`, {
+    const portfolioRes = await fetch(`${API_URL}/portfolio`, {
+      cache: 'no-store',
       signal: AbortSignal.timeout(5000),
     });
+    if (!portfolioRes.ok) throw new Error(`Portfolio sitemap request failed with ${portfolioRes.status}`);
     const portfolioJson = await portfolioRes.json();
     const projects = portfolioJson?.data || portfolioJson || [];
 

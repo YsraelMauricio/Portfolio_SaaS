@@ -8,10 +8,13 @@ test('public portfolio renders in English and Spanish and passes an accessibilit
   await page.goto('/portfolio');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(page.getByText('No portfolio projects yet.')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   expect(results.violations.map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(', ')).join('; ')})`)).toEqual([]);
 
   await page.getByRole('button', { name: 'Switch to light mode' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect.poll(() => page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor)).toBe('rgb(244, 242, 251)');
   const lightResults = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   expect(lightResults.violations.map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.map((node) => node.target.join(', ')).join('; ')})`)).toEqual([]);
 
@@ -19,6 +22,8 @@ test('public portfolio renders in English and Spanish and passes an accessibilit
   await expect(page).toHaveURL(/\/es\/portfolio$/);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(page.getByText('Aún no hay proyectos en el portafolio.')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect.poll(() => page.locator('body').evaluate((body) => getComputedStyle(body).backgroundColor)).toBe('rgb(244, 242, 251)');
 });
 
 test('client dashboard loads projects and saved quote states', async ({ page }) => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 
 /**
  * ThemeToggle — light/dark mode switch.
@@ -10,22 +10,20 @@ import { useEffect, useState } from 'react';
  * and respects prefers-reduced-motion.
  */
 export default function ThemeToggle() {
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    if (typeof window === 'undefined') return 'dark';
+  // Keep the initial server and client markup identical. ThemeScript applies a
+  // saved preference before paint; this layout effect re-applies it after React
+  // hydration and updates the controls without a visible dark-theme flash.
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [reducedMotion, setReducedMotion] = useState(false);
+
+  useLayoutEffect(() => {
     const saved = localStorage.getItem('theme');
     const initial = saved === 'light' || saved === 'dark' ? saved : 'dark';
     document.documentElement.setAttribute('data-theme', initial);
-    return initial;
-  });
+    setTheme(initial);
 
-  const [reducedMotion, setReducedMotion] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  });
-
-  useEffect(() => {
-    // Listen for changes to reduced motion preference
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReducedMotion(mq.matches);
     const handler = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);

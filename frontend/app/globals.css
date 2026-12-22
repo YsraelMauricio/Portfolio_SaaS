@@ -87,6 +87,8 @@ body {
 
 body {
   font-family: var(--font-body-family), sans-serif;
+  /* Keep the negative-z mesh above the body background but behind its content. */
+  isolation: isolate;
 }
 
 .theme-mesh {
