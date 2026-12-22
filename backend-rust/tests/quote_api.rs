@@ -350,6 +350,14 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(preserved_snapshot, frozen_snapshot);
 
     let (category_id, product_id, full_stack_id, ux_basic_id) = seed(&pool).await;
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES \
+         ('contact_email', 'hello@example.test'), ('bank_account_number', 'private-account'), \
+         ('next_available_start_date', '2026-09-01')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let blog_post_id: i64 = sqlx::query_scalar(
         "INSERT INTO blog_posts (author_id, slug, pillar, status, published_at) \
          VALUES (1, 'welcome-to-the-portfolio', 'educational', 'published', now()) RETURNING id",
@@ -406,6 +414,20 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(public_links["data"].as_array().unwrap().len(), 1);
     assert_eq!(public_links["data"][0]["key"], "github");
+    let (status, safe_settings) = response_json(
+        &router,
+        Request::get("/api/v1/settings/public")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(safe_settings["data"]["contact_email"], "hello@example.test");
+    assert_eq!(
+        safe_settings["data"].get("bank_account_number"),
+        None,
+        "private payment settings must not be public"
+    );
     let (status, public_testimonials) = response_json(
         &router,
         Request::get("/api/v1/testimonials")
@@ -553,10 +575,7 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(
-        date["data"]["next_available_start_date"],
-        "As soon as possible — typically within 2 weeks"
-    );
+    assert_eq!(date["data"]["next_available_start_date"], "2026-09-01");
 
     let (status, _, csrf_cookies) = response_json_and_headers(
         &router,
@@ -797,6 +816,41 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await
     .unwrap();
     let admin_cookie = format!("portfolio_session={admin_token}; XSRF-TOKEN={admin_csrf}");
+    let (status, private_settings) = response_json(
+        &router,
+        Request::get("/api/v1/admin/settings")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        private_settings["data"]["bank_account_number"],
+        "private-account"
+    );
+    let (status, updated_settings) = response_json(
+        &router,
+        Request::patch("/api/v1/admin/settings")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({
+                    "contact_email": "new@example.test",
+                    "site_name": "Portfolio SaaS"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        updated_settings["data"]["contact_email"],
+        "new@example.test"
+    );
+    assert_eq!(updated_settings["data"]["site_name"], "Portfolio SaaS");
     let (status, admin_links) = response_json(
         &router,
         Request::get("/api/v1/admin/profile-links")

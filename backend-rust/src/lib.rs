@@ -4,6 +4,7 @@ mod content;
 mod errors;
 mod portfolio;
 mod quotes;
+mod settings;
 
 use axum::{
     Json, Router,
@@ -82,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/auth/logout", axum::routing::post(auth::logout))
                 .route("/auth/user", get(auth::user))
                 .route("/profile-links", get(content::public_profile_links))
+                .route("/settings/public", get(settings::public_settings))
                 .route("/testimonials", get(content::public_testimonials))
                 .route("/portfolio", get(portfolio::public_projects))
                 .route("/portfolio/{slug}", get(portfolio::public_project))
@@ -128,6 +130,10 @@ pub fn build_router(state: AppState) -> Router {
                         .delete(portfolio::delete_admin_project),
                 )
                 .route("/profile-links", get(content::admin_profile_links))
+                .route(
+                    "/settings",
+                    get(settings::admin_settings).patch(settings::update_admin_settings),
+                )
                 .route(
                     "/profile-links",
                     axum::routing::patch(content::update_profile_links),
