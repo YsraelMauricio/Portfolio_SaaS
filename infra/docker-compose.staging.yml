@@ -18,8 +18,8 @@ services:
       APP_ENV: staging
       FRONTEND_URL: ${STAGING_APP_URL:-https://staging.ysraelmauricio.com}
       DB_DATABASE: ${STAGING_DB_NAME:-portfolio_saas_staging}
+      SESSION_LIFETIME_MINUTES: ${STAGING_SESSION_LIFETIME_MINUTES:-120}
       SESSION_COOKIE_SECURE: "true"
-      SESSION_COOKIE_DOMAIN: ${STAGING_DOMAIN:-staging.ysraelmauricio.com}
       RUST_LOG: ${STAGING_LOG_LEVEL:-warn}
 
   queue-worker:

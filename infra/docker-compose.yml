@@ -69,10 +69,8 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-      SESSION_TTL_MINUTES: ${SESSION_TTL_MINUTES:-120}
-      SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-portfolio_session}
+      SESSION_LIFETIME_MINUTES: ${SESSION_LIFETIME_MINUTES:-120}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
-      SESSION_COOKIE_DOMAIN: ${SESSION_COOKIE_DOMAIN:-}
       MEDIA_ROOT: /var/lib/portfolio/media
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
@@ -202,7 +200,6 @@ services:
       - "8080:80"
     volumes:
       - ./nginx:/etc/nginx/conf.d:ro,z
-      - backend_storage:/var/lib/portfolio/media:ro
     depends_on:
       frontend:
         condition: service_healthy

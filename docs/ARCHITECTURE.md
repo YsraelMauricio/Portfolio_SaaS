@@ -30,6 +30,8 @@ The frontend and backend communicate through the versioned API and documented We
 - `backend/` is retained only as a read-only behavior and schema reference while parity is built. It must not be mounted into, installed in, or started by target runtime containers or CI.
 - `/api/v1`, the frontend's request and response shapes, existing PostgreSQL records, media references, and signed contract snapshots are preserved. Any contract change is documented in `API_SPEC.md` before implementation.
 - Rust SQL migrations are versioned and must support both a fresh database and an upgrade of existing data. Back up and restore the real schema into an isolated test volume before a PostgreSQL major upgrade or cutover. Never delete or reuse existing volumes to test a migration.
+- CI runs the Rust integration suite against fresh PostgreSQL 16.16 and 19.0 service containers. Keep the existing Compose `postgres_data` volume on PostgreSQL 16.16 until a separate backup/restore and staging cutover proves the new major version preserves its data. Do not point the current volume directly at PostgreSQL 19.
+- The official PostgreSQL image changed its major-version data layout in PostgreSQL 18+: it declares `/var/lib/postgresql` as the volume and defaults `PGDATA` to `/var/lib/postgresql/<major>/docker`. Any 18+ target volume must use that layout and a verified migration procedure; the PostgreSQL 16 `/var/lib/postgresql/data` layout must not be assumed ([official image notes](https://hub.docker.com/_/postgres)).
 - Browser auth is an HttpOnly session cookie protected by CSRF, as defined in `API_SPEC.md`. Admin authorization and verified 2FA are enforced on every admin route.
 
 ---
