@@ -175,6 +175,14 @@ pub(crate) async fn initiate(
     .fetch_one(&mut *tx)
     .await?;
     let payment_id: i64 = payment.get("id");
+    let checkout_id = provider_checkout_id(&request.method, request.project_id, payment_id);
+    if let Some(checkout_id) = checkout_id.as_deref() {
+        sqlx::query("UPDATE payments SET provider_checkout_id = $1 WHERE id = $2")
+            .bind(checkout_id)
+            .bind(payment_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     let provider_data = provider_instructions(
         &state,
         ProviderInstructionInput {
@@ -185,6 +193,7 @@ pub(crate) async fn initiate(
             local_currency,
             amount_local,
             exchange_rate,
+            checkout_id: checkout_id.as_deref(),
         },
     )
     .await?;
@@ -561,59 +570,15 @@ pub(crate) async fn openbcb_webhook(
 }
 
 fn verify_paypal_signature(
-    state: &AppState,
-    headers: &HeaderMap,
-    body: &[u8],
+    _state: &AppState,
+    _headers: &HeaderMap,
+    _body: &[u8],
 ) -> Result<(), ApiError> {
-    let webhook_id = state
-        .payment_webhook_config
-        .paypal_webhook_id
-        .as_deref()
-        .ok_or(ApiError::Unavailable(
-            "PayPal webhook verification is not configured",
-        ))?;
-    let secret = state
-        .payment_webhook_config
-        .paypal_client_secret
-        .as_deref()
-        .ok_or(ApiError::Unavailable(
-            "PayPal webhook verification is not configured",
-        ))?;
-    if state
-        .payment_webhook_config
-        .paypal_client_id
-        .as_ref()
-        .is_some_and(|value| !value.is_empty())
-    {
-        return Err(ApiError::Unavailable(
-            "PayPal API-backed webhook verification is not configured",
-        ));
-    }
-    verify_paypal_hmac(headers, body, webhook_id, secret)
-}
-
-fn verify_paypal_hmac(
-    headers: &HeaderMap,
-    body: &[u8],
-    webhook_id: &str,
-    secret: &str,
-) -> Result<(), ApiError> {
-    let transmission_id =
-        header_text(headers, "paypal-transmission-id").ok_or(ApiError::Unauthorized)?;
-    let transmission_time =
-        header_text(headers, "paypal-transmission-time").ok_or(ApiError::Unauthorized)?;
-    let _certificate_url = header_text(headers, "paypal-cert-url").ok_or(ApiError::Unauthorized)?;
-    let _auth_algorithm = header_text(headers, "paypal-auth-algo").ok_or(ApiError::Unauthorized)?;
-    let signature =
-        header_text(headers, "paypal-transmission-sig").ok_or(ApiError::Unauthorized)?;
-    let signed_message = format!(
-        "{transmission_id}|{transmission_time}|{webhook_id}|{}",
-        crc32(body)
-    );
-    if !valid_hmac_sha256(secret.as_bytes(), signed_message.as_bytes(), signature) {
-        return Err(ApiError::Unauthorized);
-    }
-    Ok(())
+    // PayPal requires API/certificate-backed transmission verification. A local
+    // HMAC with the REST client secret is not an acceptable substitute.
+    Err(ApiError::Unavailable(
+        "PayPal API-backed webhook verification is not configured",
+    ))
 }
 
 async fn process_webhook(
@@ -623,6 +588,7 @@ async fn process_webhook(
 ) -> Result<Json<Value>, ApiError> {
     let WebhookFields {
         transaction_id,
+        checkout_id,
         project_id,
         requested_contract_id,
         event,
@@ -636,50 +602,45 @@ async fn process_webhook(
         ));
     }
     let status = webhook_status(method, &event)?;
-    if let Some(existing) = sqlx::query(
-        "SELECT id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
-         exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
-         webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
-         is_test, created_at, updated_at FROM payments WHERE provider_transaction_id = $1",
-    )
-    .bind(&transaction_id)
-    .fetch_optional(&state.db)
-    .await?
-    {
+    if let Some(existing) = existing_webhook_payment(&state.db, &transaction_id).await? {
         return Ok(Json(
             json!({"data": payment_value(existing), "duplicate": true}),
         ));
     }
     let mut tx = state.db.begin().await?;
-    let project = sqlx::query("SELECT is_test FROM projects WHERE id = $1")
-        .bind(project_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Project not found.".into()))?;
-    let is_test: bool = project.get("is_test");
-    let contract = if let Some(contract_id) = requested_contract_id {
-        sqlx::query(
-            "SELECT id, quote_snapshot FROM contracts WHERE id = $1 AND project_id = $2 \
-             AND status = 'signed'",
-        )
-        .bind(contract_id)
-        .bind(project_id)
-        .fetch_optional(&mut *tx)
-        .await?
-    } else {
-        sqlx::query(
-            "SELECT id, quote_snapshot FROM contracts WHERE project_id = $1 AND status = 'signed' \
-             ORDER BY signed_at DESC NULLS LAST, id DESC LIMIT 1",
-        )
-        .bind(project_id)
-        .fetch_optional(&mut *tx)
-        .await?
+    let pending = sqlx::query(
+        "SELECT p.id, p.project_id, p.contract_id, p.amount_local, c.quote_snapshot, c.status AS contract_status \
+         FROM payments p JOIN contracts c ON c.id = p.contract_id \
+         WHERE p.provider_checkout_id = $1 AND p.method = $2 AND p.status = 'pending' \
+         AND p.provider_transaction_id IS NULL FOR UPDATE OF p",
+    )
+    .bind(&checkout_id)
+    .bind(method)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(pending) = pending else {
+        if let Some(existing) = existing_webhook_payment_tx(&mut tx, &transaction_id).await? {
+            tx.commit().await?;
+            return Ok(Json(
+                json!({"data": payment_value(existing), "duplicate": true}),
+            ));
+        }
+        return Err(ApiError::Conflict(
+            "The webhook does not match an initiated pending payment.".into(),
+        ));
+    };
+    let pending_project_id: i64 = pending.get("project_id");
+    let contract_id: i64 = pending.get("contract_id");
+    let contract_status: String = pending.get("contract_status");
+    if pending_project_id != project_id
+        || requested_contract_id.is_some_and(|requested| requested != contract_id)
+        || contract_status != "signed"
+    {
+        return Err(ApiError::BadRequest(
+            "The webhook does not match the initiated signed contract.".into(),
+        ));
     }
-    .ok_or_else(|| {
-        ApiError::BadRequest("The webhook does not reference a signed contract.".into())
-    })?;
-    let contract_id: i64 = contract.get("id");
-    let snapshot: Value = contract.get("quote_snapshot");
+    let snapshot: Value = pending.get("quote_snapshot");
     let amount_usd = snapshot_decimal(&snapshot["price_usd"])
         .filter(|amount| *amount > Decimal::ZERO)
         .ok_or_else(|| ApiError::BadRequest("The signed contract amount is invalid.".into()))?;
@@ -708,101 +669,88 @@ async fn process_webhook(
     } else {
         (amount_local, exchange_rate)
     };
-    let local_currency = if method == "qr_bcb" {
-        Some("BOB".to_owned())
-    } else {
-        None
-    };
-    let pending = sqlx::query(
-        "SELECT id, amount_local FROM payments WHERE project_id = $1 AND contract_id = $2 AND method = $3 \
-         AND status = 'pending' AND provider_transaction_id IS NULL \
-         ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE",
+    let pending_id: i64 = pending.get("id");
+    let pending_amount_local: Option<Decimal> = pending.get("amount_local");
+    if amount_local
+        .zip(pending_amount_local)
+        .is_some_and(|(reported, expected)| (reported - expected).abs() > Decimal::new(1, 2))
+    {
+        return Err(ApiError::BadRequest(
+            "The webhook local amount does not match the initiated payment.".into(),
+        ));
+    }
+    let paid_at = (status == "confirmed").then_some(Utc::now().naive_utc());
+    let row = sqlx::query(
+        "UPDATE payments SET status = $1, provider_transaction_id = $2, \
+         webhook_signature_verified = TRUE, paid_at = $3, \
+         amount_local = COALESCE($4, amount_local), \
+         exchange_rate_used = COALESCE($5, exchange_rate_used), updated_at = now() \
+         WHERE id = $6 AND provider_transaction_id IS NULL \
+         RETURNING id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
+         exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
+         webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
+         is_test, created_at, updated_at",
     )
-    .bind(project_id)
-    .bind(contract_id)
-    .bind(method)
+    .bind(status)
+    .bind(&transaction_id)
+    .bind(paid_at)
+    .bind(amount_local)
+    .bind(exchange_rate)
+    .bind(pending_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let paid_at = (status == "confirmed").then_some(Utc::now().naive_utc());
-    let row = if let Some(pending) = pending {
-        let pending_id: i64 = pending.get("id");
-        let pending_amount_local: Option<Decimal> = pending.get("amount_local");
-        if amount_local
-            .zip(pending_amount_local)
-            .is_some_and(|(reported, expected)| (reported - expected).abs() > Decimal::new(1, 2))
-        {
-            return Err(ApiError::BadRequest(
-                "The webhook local amount does not match the initiated payment.".into(),
-            ));
-        }
-        sqlx::query(
-            "UPDATE payments SET status = $1, provider_transaction_id = $2, \
-             webhook_signature_verified = TRUE, paid_at = $3, \
-             amount_local = COALESCE($4, amount_local), \
-             exchange_rate_used = COALESCE($5, exchange_rate_used), updated_at = now() \
-             WHERE id = $6 AND provider_transaction_id IS NULL \
-             RETURNING id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
-             exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
-             webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
-             is_test, created_at, updated_at",
-        )
-        .bind(status)
-        .bind(&transaction_id)
-        .bind(paid_at)
-        .bind(amount_local)
-        .bind(exchange_rate)
-        .bind(pending_id)
-        .fetch_optional(&mut *tx)
-        .await?
-    } else {
-        sqlx::query(
-            "INSERT INTO payments (project_id, contract_id, amount_usd, method, local_currency, \
-             amount_local, exchange_rate_used, provider_transaction_id, \
-             webhook_signature_verified, status, paid_at, is_test) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10, $11) \
-             ON CONFLICT (provider_transaction_id) DO NOTHING \
-             RETURNING id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
-             exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
-             webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
-             is_test, created_at, updated_at",
-        )
-        .bind(project_id)
-        .bind(contract_id)
-        .bind(amount_usd)
-        .bind(method)
-        .bind(local_currency)
-        .bind(amount_local)
-        .bind(exchange_rate)
-        .bind(&transaction_id)
-        .bind(status)
-        .bind(paid_at)
-        .bind(is_test)
-        .fetch_optional(&mut *tx)
-        .await?
-    };
     if let Some(row) = row {
         tx.commit().await?;
         return Ok(Json(
             json!({"data": payment_value(row), "duplicate": false}),
         ));
     }
-    tx.rollback().await?;
-    let existing = sqlx::query(
+    if let Some(existing) = existing_webhook_payment_tx(&mut tx, &transaction_id).await? {
+        tx.commit().await?;
+        return Ok(Json(
+            json!({"data": payment_value(existing), "duplicate": true}),
+        ));
+    }
+    Err(ApiError::Conflict(
+        "The webhook does not match an initiated pending payment.".into(),
+    ))
+}
+
+async fn existing_webhook_payment(
+    db: &sqlx::PgPool,
+    transaction_id: &str,
+) -> Result<Option<sqlx::postgres::PgRow>, ApiError> {
+    sqlx::query(
         "SELECT id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
          exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
          webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
          is_test, created_at, updated_at FROM payments WHERE provider_transaction_id = $1",
     )
-    .bind(&transaction_id)
-    .fetch_one(&state.db)
-    .await?;
-    Ok(Json(
-        json!({"data": payment_value(existing), "duplicate": true}),
-    ))
+    .bind(transaction_id)
+    .fetch_optional(db)
+    .await
+    .map_err(ApiError::from)
+}
+
+async fn existing_webhook_payment_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    transaction_id: &str,
+) -> Result<Option<sqlx::postgres::PgRow>, ApiError> {
+    sqlx::query(
+        "SELECT id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
+         exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
+         webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
+         is_test, created_at, updated_at FROM payments WHERE provider_transaction_id = $1",
+    )
+    .bind(transaction_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(ApiError::from)
 }
 
 struct WebhookFields {
     transaction_id: String,
+    checkout_id: String,
     project_id: i64,
     requested_contract_id: Option<i64>,
     event: String,
@@ -818,14 +766,19 @@ fn webhook_fields(method: &str, payload: &Value) -> Result<WebhookFields, ApiErr
     } else {
         payload
     };
-    let (transaction_id, project_id, contract_id, event, local, rate, reported_amount) =
+    let (transaction_id, checkout_id, project_id, contract_id, event, local, rate, reported_amount) =
         match method {
             "paypal" => (
                 first_string(&[
                     &resource["id"],
-                    &resource["custom_id"],
                     &payload["id"],
                     &resource["transactions"][0]["id"],
+                ]),
+                first_string(&[
+                    &resource["invoice_id"],
+                    &resource["purchase_units"][0]["invoice_id"],
+                    &resource["custom_id"],
+                    &payload["invoice_id"],
                 ]),
                 first_i64(&[&resource["project_id"], &payload["project_id"]]),
                 first_i64(&[&resource["contract_id"], &payload["contract_id"]]),
@@ -835,11 +788,8 @@ fn webhook_fields(method: &str, payload: &Value) -> Result<WebhookFields, ApiErr
                 first_decimal(&[&resource["amount"]["value"], &payload["amount_usd"]]),
             ),
             "binance_pay" => (
-                first_string(&[
-                    &biz_data["prepayId"],
-                    &biz_data["merchantTradeNo"],
-                    &payload["transaction_id"],
-                ]),
+                first_string(&[&biz_data["prepayId"], &payload["transaction_id"]]),
+                first_string(&[&biz_data["merchantTradeNo"], &payload["merchantTradeNo"]]),
                 first_i64(&[&biz_data["project_id"], &payload["project_id"]]),
                 first_i64(&[&biz_data["contract_id"], &payload["contract_id"]]),
                 first_string(&[&biz_data["status"], &payload["event_type"]]),
@@ -849,6 +799,10 @@ fn webhook_fields(method: &str, payload: &Value) -> Result<WebhookFields, ApiErr
             ),
             "qr_bcb" => (
                 first_string(&[&payload["transaction_id"]]),
+                first_string(&[
+                    &payload["provider_checkout_id"],
+                    &payload["payment_reference"],
+                ]),
                 first_i64(&[&payload["project_id"]]),
                 first_i64(&[&payload["contract_id"]]),
                 first_string(&[&payload["event"], &payload["status"]]),
@@ -867,8 +821,12 @@ fn webhook_fields(method: &str, payload: &Value) -> Result<WebhookFields, ApiErr
     let event = event.ok_or_else(|| {
         ApiError::BadRequest("The payment webhook is missing its event status.".into())
     })?;
+    let checkout_id = checkout_id.ok_or_else(|| {
+        ApiError::BadRequest("The payment webhook is missing its checkout reference.".into())
+    })?;
     Ok(WebhookFields {
         transaction_id: transaction_id.unwrap_or_default(),
+        checkout_id,
         project_id,
         requested_contract_id: contract_id,
         event,
@@ -919,6 +877,16 @@ fn webhook_status(method: &str, event: &str) -> Result<&'static str, ApiError> {
         }
     };
     Ok(status)
+}
+
+fn provider_checkout_id(method: &str, project_id: i64, payment_id: i64) -> Option<String> {
+    let prefix = match method {
+        "qr_bcb" => "OPENBCB",
+        "binance_pay" => "BINANCE",
+        "paypal" => "PAYPAL",
+        _ => return None,
+    };
+    Some(format!("{prefix}_{project_id}_{payment_id}"))
 }
 
 fn first_string(values: &[&Value]) -> Option<String> {
@@ -993,17 +961,6 @@ fn hex_nibble(value: u8) -> Option<u8> {
     }
 }
 
-fn crc32(payload: &[u8]) -> u32 {
-    let mut crc = !0_u32;
-    for byte in payload {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-        }
-    }
-    !crc
-}
-
 async fn selected_exchange_rate(
     state: &AppState,
     key: &str,
@@ -1040,6 +997,7 @@ struct ProviderInstructionInput<'a> {
     local_currency: Option<String>,
     amount_local: Option<Decimal>,
     exchange_rate: Option<Decimal>,
+    checkout_id: Option<&'a str>,
 }
 
 async fn provider_instructions(
@@ -1054,11 +1012,13 @@ async fn provider_instructions(
         local_currency,
         amount_local,
         exchange_rate,
+        checkout_id,
     } = input;
     let expires_at = (Utc::now() + chrono::Duration::hours(24)).to_rfc3339();
     Ok(match method {
         "qr_bcb" => json!({
-            "qr_code_url": format!("https://mock-openbcb.bcb.gob.bo/qr/{payment_id}"),
+            "qr_code_url": format!("https://mock-openbcb.bcb.gob.bo/qr/{}", checkout_id.unwrap_or("")),
+            "provider_checkout_id": checkout_id,
             "amount_bob": amount_local.map(quotes::decimal_number),
             "amount_usd": quotes::decimal_number(amount_usd),
             "exchange_rate": exchange_rate.map(quotes::decimal_number),
@@ -1069,6 +1029,7 @@ async fn provider_instructions(
             json!({
                 "checkout_url": format!("https://mock.binance-pay.com/checkout?merchantTradeNo={merchant_trade_no}"),
                 "merchant_trade_no": merchant_trade_no,
+                "provider_checkout_id": checkout_id,
                 "amount_usd": quotes::decimal_number(amount_usd),
                 "expires_at": expires_at
             })
@@ -1078,6 +1039,7 @@ async fn provider_instructions(
             json!({
                 "checkout_url": format!("https://mock.paypal.com/checkout?invoiceId={invoice_id}"),
                 "invoice_id": invoice_id,
+                "provider_checkout_id": checkout_id,
                 "amount_usd": quotes::decimal_number(amount_usd),
                 "expires_at": expires_at
             })
@@ -1221,11 +1183,9 @@ fn payment_value(row: sqlx::postgres::PgRow) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::{HeaderMap, HeaderValue};
-
     use super::{
-        Hmac, KeyInit, Mac, Sha256, Sha512, crc32, valid_hmac_sha256, valid_hmac_sha512,
-        verify_paypal_hmac, webhook_status,
+        Hmac, KeyInit, Mac, Sha256, Sha512, provider_checkout_id, valid_hmac_sha256,
+        valid_hmac_sha512, webhook_status,
     };
 
     fn hex(bytes: &[u8]) -> String {
@@ -1256,42 +1216,6 @@ mod tests {
     }
 
     #[test]
-    fn verifies_the_local_paypal_transmission_signature() {
-        let body = br#"{"event_type":"PAYMENT.CAPTURE.COMPLETED"}"#;
-        let webhook_id = "local-webhook";
-        let signed = format!(
-            "transmission-1|2026-08-06T12:00:00Z|{webhook_id}|{}",
-            crc32(body)
-        );
-        let signature = signature_sha256(b"paypal test secret", signed.as_bytes());
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "paypal-transmission-id",
-            HeaderValue::from_static("transmission-1"),
-        );
-        headers.insert(
-            "paypal-transmission-time",
-            HeaderValue::from_static("2026-08-06T12:00:00Z"),
-        );
-        headers.insert(
-            "paypal-cert-url",
-            HeaderValue::from_static("https://api-m.sandbox.paypal.com/cert"),
-        );
-        headers.insert(
-            "paypal-auth-algo",
-            HeaderValue::from_static("SHA256withRSA"),
-        );
-        headers.insert(
-            "paypal-transmission-sig",
-            HeaderValue::from_str(&signature).unwrap(),
-        );
-        assert!(verify_paypal_hmac(&headers, body, webhook_id, "paypal test secret").is_ok());
-        assert!(
-            verify_paypal_hmac(&headers, b"changed", webhook_id, "paypal test secret").is_err()
-        );
-    }
-
-    #[test]
     fn payment_status_maps_only_known_success_and_failure_events() {
         assert_eq!(
             webhook_status("paypal", "PAYMENT.CAPTURE.COMPLETED").unwrap(),
@@ -1311,7 +1235,19 @@ mod tests {
     }
 
     #[test]
-    fn crc32_matches_the_standard_check_value() {
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+    fn provider_checkout_references_correlate_exactly_and_are_per_initiation() {
+        let older = provider_checkout_id("binance_pay", 7, 41).unwrap();
+        let newer = provider_checkout_id("binance_pay", 7, 42).unwrap();
+        let pending = [(42, newer.as_str()), (41, older.as_str())];
+        let incoming = older.as_str();
+        assert_eq!(
+            pending
+                .iter()
+                .find(|(_, checkout_id)| *checkout_id == incoming)
+                .map(|(id, _)| *id),
+            Some(41)
+        );
+        assert_ne!(older, newer);
+        assert_eq!(provider_checkout_id("bank_transfer", 7, 41), None);
     }
 }

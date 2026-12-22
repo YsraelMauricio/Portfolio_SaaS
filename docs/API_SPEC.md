@@ -18,8 +18,8 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 | GET | `/auth/user` | 🔒 Current user |
 | GET | `/auth/{provider}/redirect` | `provider` = `google`\|`github`\|`facebook` |
 | GET | `/auth/{provider}/callback` | Creates/links the user, imports avatar into `media` (`avatar` collection) |
-| POST | `/auth/2fa/enable` | 🔒👑 Admin only — generates a TOTP secret |
-| POST | `/auth/2fa/verify` | 🔒👑 `{ code }` |
+| POST | `/auth/2fa/enable` | Authenticated admin identity + CSRF required; generates a pending TOTP secret and returns `{ data: { secret, qr_code_url } }` where `qr_code_url` is an `otpauth://` URI for authenticator apps. Stored secrets use the existing Laravel encrypted-cast format and are not enabled until verification. |
+| POST | `/auth/2fa/verify` | Authenticated admin identity + CSRF required; body `{ code }` (six digits). A valid code enables TOTP and marks the current browser session verified for 12 hours. |
 | DELETE | `/account` | 🔒 Soft-delete — sets `users.deleted_at`. Optional body `{ exit_survey_reason }` |
 | GET | `/account/export` | 🔒 Returns JSON with all of the user's `quotes`, `projects`, `contracts` (data portability, section 16 of `PROJECT_SPEC.md`) |
 
@@ -68,8 +68,8 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 
 | Method | Route | Notes |
 |---|---|---|
-| POST | `/payments/initiate` | 🔒 `{ project_id, method, amount_usd, exchange_rate_override? }` → for `qr_bcb`, converts `amount_usd` to BOB using the current `exchange_rates` value (or `exchange_rate_override` if the admin set one for this specific client), rounds per section 13 of `PROJECT_SPEC.md`, returns the QR with that BOB amount; for `binance_pay`/`paypal`, returns a checkout link with no conversion (already USD); for `bank_transfer`, returns instructions in whichever `local_currency` the admin's account is set up for |
-| POST | `/webhooks/payments/paypal` | Verify webhook signature → if `provider_transaction_id` already exists in `payments`, **respond 200 and ignore** (idempotency) → otherwise create a row: `status: confirmed` if the provider reports success, `status: rejected` if it reports a failed/denied event. **Both outcomes create a row** — a silently-dropped failed attempt would leave the client saying "I paid" with nothing in the system to check against |
+| POST | `/payments/initiate` | 🔒 `{ project_id, method, amount_usd, exchange_rate_override? }` → for `qr_bcb`, converts `amount_usd` to BOB using the current `exchange_rates` value (or `exchange_rate_override` if the admin set one for this specific client), rounds per section 13 of `PROJECT_SPEC.md`, returns the QR with that BOB amount and its `provider_checkout_id`; for `binance_pay`/`paypal`, returns a checkout link and exact provider checkout reference with no conversion (already USD); for `bank_transfer`, returns instructions in whichever `local_currency` the admin's account is set up for |
+| POST | `/webhooks/payments/*` | Verify provider signature first, then idempotently match `provider_transaction_id`; otherwise require an exact initiated `provider_checkout_id` that identifies one pending payment with matching project, method and signed contract. Missing/unknown checkout references fail closed; webhook handlers never create payments. PayPal remains unavailable until API-backed signature verification is configured. |
 | POST | `/webhooks/payments/binance` | Same pattern as PayPal, including the rejected-event case |
 | POST | `/webhooks/payments/openbcb` | Same pattern — real-time status query against the BCB API, including the rejected-event case |
 | POST | `/payments/{id}/proof` | 🔒 Owner uploads a bank-transfer proof file to `media` (`payment_proof` collection); the server validates the file signature, links it to `payments.proof_media_id`, and leaves `status` as `pending` |
@@ -167,4 +167,4 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 - **Rate limiting:** `POST /quotes/calculate` — 30 requests/minute per IP+session (legitimate frequent use during wizard interaction, still bounded); `POST /auth/login` — 5 attempts/minute per IP (brute-force protection, section 17). Exact figures, enforced by the Rust backend.
 - **CORS:** only the frontend's own domain is allow-listed.
 - **`is_test`:** every write endpoint under `/admin/*` that creates a `quote`, `project`, `payment`, or `contract` must accept an optional `is_test` flag in the body — defaults to `false`.
-- **Payment webhooks:** all three (`/webhooks/payments/*`) follow the same mandatory pattern: verify signature (if valid, save `payments.webhook_signature_verified = true`; if not, reject and stop) → check `provider_transaction_id` doesn't already exist → process → respond 200. Never the other way around.
+- **Payment webhooks:** verify the signature first; deduplicate an existing `provider_transaction_id`; otherwise match exactly one initiated pending payment by `provider_checkout_id`, method, project, and signed contract. A missing reference or unmatched checkout is rejected and never creates a payment. PayPal fails closed until API-backed verification is configured.

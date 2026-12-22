@@ -122,6 +122,14 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/auth/login", axum::routing::post(auth::login))
                 .route("/auth/logout", axum::routing::post(auth::logout))
                 .route("/auth/user", get(auth::user))
+                .route(
+                    "/auth/2fa/enable",
+                    axum::routing::post(auth::enable_two_factor),
+                )
+                .route(
+                    "/auth/2fa/verify",
+                    axum::routing::post(auth::verify_two_factor),
+                )
                 .route("/account", axum::routing::delete(auth::delete_account))
                 .route("/account/export", get(auth::export_account))
                 .route("/projects", get(projects::index))

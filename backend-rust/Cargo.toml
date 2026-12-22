@@ -6,8 +6,11 @@ rust-version = "1.94"
 publish = false
 
 [dependencies]
+aes = "0.8"
 axum = { version = "0.8.9", features = ["ws", "multipart"] }
 argon2 = { version = "0.5", features = ["rand"] }
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
 bcrypt = "0.19.3"
 chrono = { version = "0.4", features = ["serde"] }
 getrandom = "0.3"
@@ -21,6 +24,7 @@ sha2 = "0.11"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "chrono", "rust_decimal", "migrate", "macros"] }
 subtle = "2.6"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "net", "fs", "io-util"] }
+totp-rs = { version = "6", features = ["gen_secret", "otpauth", "zeroize"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "limit"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

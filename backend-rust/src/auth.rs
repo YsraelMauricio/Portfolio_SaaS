@@ -1,5 +1,6 @@
 use std::env;
 
+use aes::Aes256;
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{SaltString, rand_core::OsRng},
@@ -10,13 +11,17 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use chrono::{Duration, NaiveDateTime, Utc};
+use hmac::{Hmac, KeyInit, Mac};
 use redis::Script;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Row};
 use subtle::ConstantTimeEq;
+use totp_rs::{Builder, Secret};
 
 use crate::{ApiError, AppState};
 
@@ -26,6 +31,13 @@ const CSRF_HEADER: &str = "x-xsrf-token";
 const LARAVEL_USER_TYPE: &str = "App\\Models\\User";
 const LOGIN_LIMIT: i64 = 5;
 const LOGIN_WINDOW_SECONDS: i64 = 60;
+const TOTP_ISSUER: &str = "Portfolio SaaS";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TwoFactorVerifyRequest {
+    code: String,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -228,6 +240,237 @@ pub(crate) async fn user(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+pub(crate) async fn enable_two_factor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let session = authenticated_session(&state, &headers).await?;
+    verify_session_csrf(&headers, &session)?;
+    require_admin_identity(&state, session.user_id).await?;
+    let enabled: bool = sqlx::query_scalar(
+        "SELECT two_factor_enabled FROM users WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(session.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    if enabled {
+        return Err(ApiError::Conflict(
+            "Two-factor authentication is already enabled.".into(),
+        ));
+    }
+
+    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+        .bind(session.user_id)
+        .fetch_one(&state.db)
+        .await?;
+    let totp = Builder::new()
+        .with_secret(Secret::generate())
+        .with_issuer(Some(TOTP_ISSUER))
+        .with_account_name(email.as_str())
+        .build()
+        .map_err(|_| ApiError::Unavailable("TOTP setup is unavailable"))?;
+    let secret = totp.secret().to_base32();
+    let encrypted = encrypt_totp_secret(&secret)?;
+    let qr_code_url = totp
+        .to_url()
+        .map_err(|_| ApiError::Unavailable("TOTP setup is unavailable"))?;
+    sqlx::query(
+        "UPDATE users SET two_factor_secret = $1, two_factor_enabled = FALSE, updated_at = now() \
+         WHERE id = $2",
+    )
+    .bind(encrypted)
+    .bind(session.user_id)
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(
+        json!({"data": {"secret": secret, "qr_code_url": qr_code_url}}),
+    ))
+}
+
+pub(crate) async fn verify_two_factor(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<TwoFactorVerifyRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let session = authenticated_session(&state, &headers).await?;
+    verify_session_csrf(&headers, &session)?;
+    require_admin_identity(&state, session.user_id).await?;
+    let Json(request) = request
+        .map_err(|_| ApiError::BadRequest("The 2FA verification request is invalid.".into()))?;
+    if request.code.len() != 6 || !request.code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ApiError::BadRequest("The provided code is invalid.".into()));
+    }
+    let encrypted: Option<String> = sqlx::query_scalar(
+        "SELECT two_factor_secret FROM users WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(session.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
+    let encrypted = encrypted.ok_or_else(|| {
+        ApiError::BadRequest("2FA setup has not been started. Request a secret first.".into())
+    })?;
+    let secret = decrypt_totp_secret(&encrypted)?;
+    let totp = Builder::new()
+        .with_secret(
+            Secret::try_from_base32(&secret)
+                .map_err(|_| ApiError::Unavailable("TOTP setup is unavailable"))?,
+        )
+        .build()
+        .map_err(|_| ApiError::Unavailable("TOTP setup is unavailable"))?;
+    if totp.check_current(&request.code).is_none() {
+        return Err(ApiError::BadRequest("The provided code is invalid.".into()));
+    }
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("UPDATE users SET two_factor_enabled = TRUE, updated_at = now() WHERE id = $1")
+        .bind(session.user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE browser_sessions SET two_factor_verified_at = now() \
+         WHERE token_hash = $1 AND expires_at > now()",
+    )
+    .bind(hash_token(
+        &cookie_value(&headers, SESSION_COOKIE).ok_or(ApiError::Unauthorized)?,
+    ))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(
+        json!({"data": {"message": "2FA has been enabled successfully."}}),
+    ))
+}
+
+async fn require_admin_identity(state: &AppState, user_id: i64) -> Result<(), ApiError> {
+    let is_admin: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM model_has_roles mr \
+         JOIN roles r ON r.id = mr.role_id \
+         JOIN users u ON u.id = mr.model_id \
+         WHERE mr.model_type = $1 AND mr.model_id = $2 AND r.name = 'admin' \
+         AND r.guard_name = 'web' AND u.deleted_at IS NULL)",
+    )
+    .bind(LARAVEL_USER_TYPE)
+    .bind(user_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !is_admin {
+        return Err(ApiError::Forbidden(
+            "Administrator access is required.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn app_key() -> Result<[u8; 32], ApiError> {
+    if env::var("APP_CIPHER").is_ok_and(|cipher| cipher != "AES-256-CBC") {
+        return Err(ApiError::Unavailable("TOTP encryption is not configured"));
+    }
+    let raw = env::var("APP_KEY")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or(ApiError::Unavailable("TOTP encryption is not configured"))?;
+    let decoded = if let Some(encoded) = raw.strip_prefix("base64:") {
+        STANDARD.decode(encoded).ok()
+    } else {
+        Some(raw.into_bytes())
+    }
+    .ok_or(ApiError::Unavailable("TOTP encryption is not configured"))?;
+    decoded
+        .try_into()
+        .map_err(|_| ApiError::Unavailable("TOTP encryption is not configured"))
+}
+
+// Laravel's encrypted cast stores base64(JSON{iv,value,mac,tag}), with AES-256-CBC
+// and HMAC-SHA256 over the base64 IV and ciphertext. Keeping this wire format
+// lets existing encrypted two_factor_secret values survive the backend cutover.
+fn encrypt_totp_secret(secret: &str) -> Result<String, ApiError> {
+    encrypt_totp_secret_with_key(secret, &app_key()?)
+}
+
+fn encrypt_totp_secret_with_key(secret: &str, key: &[u8; 32]) -> Result<String, ApiError> {
+    let mut iv = [0_u8; 16];
+    getrandom::fill(&mut iv)
+        .map_err(|_| ApiError::Unavailable("TOTP encryption is not available"))?;
+    let iv_encoded = STANDARD.encode(iv);
+    let ciphertext = cbc::Encryptor::<Aes256>::new_from_slices(key, &iv)
+        .map_err(|_| ApiError::Unavailable("TOTP encryption is not configured"))?
+        .encrypt_padded_vec_mut::<Pkcs7>(secret.as_bytes());
+    let value = STANDARD.encode(ciphertext);
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+        .map_err(|_| ApiError::Unavailable("TOTP encryption is not configured"))?;
+    mac.update(iv_encoded.as_bytes());
+    mac.update(value.as_bytes());
+    let mac = mac.finalize().into_bytes();
+    let mac = mac
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let payload = json!({"iv": iv_encoded, "value": value, "mac": mac, "tag": ""});
+    Ok(STANDARD.encode(
+        serde_json::to_vec(&payload)
+            .map_err(|_| ApiError::Unavailable("TOTP encryption is not available"))?,
+    ))
+}
+
+fn decrypt_totp_secret(encrypted: &str) -> Result<String, ApiError> {
+    decrypt_totp_secret_with_key(encrypted, &app_key()?)
+}
+
+fn decrypt_totp_secret_with_key(encrypted: &str, key: &[u8; 32]) -> Result<String, ApiError> {
+    let payload = STANDARD
+        .decode(encrypted)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .ok_or(ApiError::Unavailable("Stored TOTP secret is not readable"))?;
+    let iv_encoded = payload["iv"]
+        .as_str()
+        .ok_or(ApiError::Unavailable("Stored TOTP secret is not readable"))?;
+    let value = payload["value"]
+        .as_str()
+        .ok_or(ApiError::Unavailable("Stored TOTP secret is not readable"))?;
+    let supplied_mac = payload["mac"]
+        .as_str()
+        .ok_or(ApiError::Unavailable("Stored TOTP secret is not readable"))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(key)
+        .map_err(|_| ApiError::Unavailable("TOTP encryption is not configured"))?;
+    mac.update(iv_encoded.as_bytes());
+    mac.update(value.as_bytes());
+    let expected_mac = mac.finalize().into_bytes();
+    let expected_mac = expected_mac
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if supplied_mac.len() != expected_mac.len()
+        || supplied_mac
+            .as_bytes()
+            .ct_eq(expected_mac.as_bytes())
+            .unwrap_u8()
+            != 1
+    {
+        return Err(ApiError::Unavailable(
+            "Stored TOTP secret cannot be decrypted",
+        ));
+    }
+    let iv = STANDARD
+        .decode(iv_encoded)
+        .ok()
+        .and_then(|iv| <[u8; 16]>::try_from(iv).ok())
+        .ok_or(ApiError::Unavailable("Stored TOTP secret is not readable"))?;
+    let ciphertext = STANDARD
+        .decode(value)
+        .map_err(|_| ApiError::Unavailable("Stored TOTP secret is not readable"))?;
+    let plaintext = cbc::Decryptor::<Aes256>::new_from_slices(key, &iv)
+        .map_err(|_| ApiError::Unavailable("TOTP encryption is not configured"))?
+        .decrypt_padded_vec_mut::<Pkcs7>(&ciphertext)
+        .map_err(|_| ApiError::Unavailable("Stored TOTP secret cannot be decrypted"))?;
+    String::from_utf8(plaintext)
+        .map_err(|_| ApiError::Unavailable("Stored TOTP secret is not readable"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -604,11 +847,7 @@ async fn create_session(
             .await?;
     }
     let session_token = random_token()?;
-    let session_lifetime_minutes = env::var("SESSION_LIFETIME_MINUTES")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| (5..=43_200).contains(value))
-        .unwrap_or(120);
+    let session_lifetime_minutes = session_lifetime_minutes();
     let expires_at = Utc::now().naive_utc() + Duration::minutes(session_lifetime_minutes);
     sqlx::query(
         "INSERT INTO browser_sessions (token_hash, csrf_hash, user_id, expires_at) \
@@ -746,7 +985,10 @@ fn cookie_header(
     if http_only {
         cookie.push_str("; HttpOnly");
     }
-    if env::var("APP_ENV").is_ok_and(|value| value.eq_ignore_ascii_case("production")) {
+    if secure_cookie_enabled(
+        env::var("APP_ENV").ok().as_deref(),
+        env::var("SESSION_COOKIE_SECURE").ok().as_deref(),
+    ) {
         cookie.push_str("; Secure");
     }
     if let Some(seconds) = max_age {
@@ -763,12 +1005,7 @@ fn with_session_cookies(
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    let lifetime_seconds = env::var("SESSION_LIFETIME_MINUTES")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| (5..=43_200).contains(value))
-        .unwrap_or(120)
-        * 60;
+    let lifetime_seconds = session_lifetime_minutes() * 60;
     response.headers_mut().append(
         header::SET_COOKIE,
         cookie_header(SESSION_COOKIE, session_token, true, Some(lifetime_seconds))?,
@@ -778,6 +1015,35 @@ fn with_session_cookies(
         cookie_header(CSRF_COOKIE, csrf_token, false, Some(lifetime_seconds))?,
     );
     Ok(response)
+}
+
+fn session_lifetime_minutes() -> i64 {
+    session_lifetime_from_values(
+        env::var("SESSION_LIFETIME_MINUTES").ok().as_deref(),
+        env::var("SESSION_LIFETIME").ok().as_deref(),
+    )
+}
+
+fn session_lifetime_from_values(primary: Option<&str>, alias: Option<&str>) -> i64 {
+    primary
+        .or(alias)
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| (5..=43_200).contains(value))
+        .unwrap_or(120)
+}
+
+fn secure_cookie_enabled(app_env: Option<&str>, configured: Option<&str>) -> bool {
+    match configured
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("true" | "1" | "yes" | "on") => true,
+        Some("false" | "0" | "no" | "off") => false,
+        _ => app_env.is_some_and(|value| {
+            value.eq_ignore_ascii_case("production") || value.eq_ignore_ascii_case("staging")
+        }),
+    }
 }
 
 fn csrf_error() -> ApiError {
@@ -842,7 +1108,10 @@ async fn burn_password_verification(password: String) -> Result<(), ApiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_email, valid_email, valid_token};
+    use super::{
+        decrypt_totp_secret_with_key, encrypt_totp_secret_with_key, normalize_email,
+        secure_cookie_enabled, session_lifetime_from_values, valid_email, valid_token,
+    };
 
     #[test]
     fn validates_and_normalizes_auth_inputs() {
@@ -857,5 +1126,34 @@ mod tests {
         assert!(valid_token(&"ab".repeat(32)));
         assert!(!valid_token(&"ab".repeat(31)));
         assert!(!valid_token(&format!("{}g", "a".repeat(63))));
+    }
+
+    #[test]
+    fn totp_secret_uses_laravel_compatible_authenticated_encryption() {
+        let key = [0x5a; 32];
+        let secret = "JBSWY3DPEHPK3PXP";
+        let encrypted = encrypt_totp_secret_with_key(secret, &key).unwrap();
+        assert_ne!(encrypted, secret);
+        assert_eq!(
+            decrypt_totp_secret_with_key(&encrypted, &key).unwrap(),
+            secret
+        );
+        assert!(decrypt_totp_secret_with_key(&encrypted, &[0x6b; 32]).is_err());
+    }
+
+    #[test]
+    fn secure_cookie_defaults_on_for_staging_and_production_and_honors_override() {
+        assert!(secure_cookie_enabled(Some("staging"), None));
+        assert!(secure_cookie_enabled(Some("production"), None));
+        assert!(!secure_cookie_enabled(Some("local"), None));
+        assert!(!secure_cookie_enabled(Some("production"), Some("false")));
+        assert!(secure_cookie_enabled(Some("local"), Some("true")));
+    }
+
+    #[test]
+    fn session_lifetime_prefers_minutes_and_supports_legacy_alias() {
+        assert_eq!(session_lifetime_from_values(Some("45"), Some("60")), 45);
+        assert_eq!(session_lifetime_from_values(None, Some("90")), 90);
+        assert_eq!(session_lifetime_from_values(Some("2"), Some("90")), 120);
     }
 }

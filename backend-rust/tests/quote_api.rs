@@ -104,17 +104,6 @@ fn test_hmac_sha512(secret: &[u8], message: &[u8]) -> String {
         .collect()
 }
 
-fn test_crc32(payload: &[u8]) -> u32 {
-    let mut crc = !0_u32;
-    for byte in payload {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(crc & 1));
-        }
-    }
-    !crc
-}
-
 async fn seed(pool: &PgPool) -> (i64, i64, i64, i64) {
     sqlx::query("TRUNCATE quote_modifiers, quotes, modifiers, modifier_groups, product_types, service_categories, users, settings RESTART IDENTITY CASCADE")
         .execute(pool)
@@ -1365,6 +1354,23 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(qr_payment["data"]["payment"]["amount_usd"], 3000.0);
     assert_eq!(qr_payment["data"]["payment"]["local_currency"], "BOB");
     assert!(qr_payment["data"]["provider_data"]["qr_code_url"].is_string());
+    let (status, second_qr_payment) = response_json(
+        &router,
+        Request::post("/api/v1/payments/initiate")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"project_id": recalibration_project_id, "method": "qr_bcb"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_ne!(
+        qr_payment["data"]["provider_data"]["provider_checkout_id"],
+        second_qr_payment["data"]["provider_data"]["provider_checkout_id"]
+    );
     let (status, bank_payment) = response_json(
         &router,
         Request::post("/api/v1/payments/initiate")
@@ -1575,47 +1581,79 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         invalid_webhook.status(),
         axum::http::StatusCode::UNAUTHORIZED
     );
-    let openbcb_event = json!({
+    let second_qr_event = json!({
         "transaction_id": "openbcb-integration-transaction",
         "project_id": recalibration_project_id,
+        "provider_checkout_id": second_qr_payment["data"]["provider_data"]["provider_checkout_id"],
+        "event": "completed",
+        "amount_usd": 3000,
+        "amount_local": second_qr_payment["data"]["payment"]["amount_local"],
+        "exchange_rate": second_qr_payment["data"]["payment"]["exchange_rate_used"]
+    })
+    .to_string();
+    let openbcb_signature =
+        test_hmac_sha256(b"openbcb-integration-secret", second_qr_event.as_bytes());
+    let duplicate_requests = || {
+        Request::post("/webhooks/payments/openbcb")
+            .header("content-type", "application/json")
+            .header("x-openbcb-signature", &openbcb_signature)
+            .body(Body::from(second_qr_event.clone()))
+            .unwrap()
+    };
+    let (duplicate_one, duplicate_two) = tokio::join!(
+        response_json(&router, duplicate_requests()),
+        response_json(&router, duplicate_requests()),
+    );
+    let (duplicate_one_status, duplicate_one_body) = duplicate_one;
+    let (duplicate_two_status, duplicate_two_body) = duplicate_two;
+    assert_eq!(duplicate_one_status, axum::http::StatusCode::OK);
+    assert_eq!(duplicate_two_status, axum::http::StatusCode::OK);
+    assert_eq!(
+        [
+            duplicate_one_body["duplicate"].as_bool(),
+            duplicate_two_body["duplicate"].as_bool()
+        ]
+        .into_iter()
+        .filter(|duplicate| *duplicate == Some(true))
+        .count(),
+        1
+    );
+    assert_eq!(
+        [
+            duplicate_one_body["data"]["id"].as_i64(),
+            duplicate_two_body["data"]["id"].as_i64()
+        ],
+        [
+            second_qr_payment["data"]["payment"]["id"].as_i64(),
+            second_qr_payment["data"]["payment"]["id"].as_i64()
+        ]
+    );
+    let older_qr_event = json!({
+        "transaction_id": "openbcb-integration-transaction-older",
+        "project_id": recalibration_project_id,
+        "provider_checkout_id": qr_payment["data"]["provider_data"]["provider_checkout_id"],
         "event": "completed",
         "amount_usd": 3000,
         "amount_local": qr_payment["data"]["payment"]["amount_local"],
         "exchange_rate": qr_payment["data"]["payment"]["exchange_rate_used"]
     })
     .to_string();
-    let openbcb_signature =
-        test_hmac_sha256(b"openbcb-integration-secret", openbcb_event.as_bytes());
-    let (status, confirmed_qr_webhook) = response_json(
+    let older_qr_signature =
+        test_hmac_sha256(b"openbcb-integration-secret", older_qr_event.as_bytes());
+    let (older_status, older_qr_webhook) = response_json(
         &router,
         Request::post("/webhooks/payments/openbcb")
             .header("content-type", "application/json")
-            .header("x-openbcb-signature", &openbcb_signature)
-            .body(Body::from(openbcb_event.clone()))
+            .header("x-openbcb-signature", &older_qr_signature)
+            .body(Body::from(older_qr_event))
             .unwrap(),
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(confirmed_qr_webhook["data"]["status"], "confirmed");
+    assert_eq!(older_status, axum::http::StatusCode::OK);
     assert_eq!(
-        confirmed_qr_webhook["data"]["provider_transaction_id"],
-        "openbcb-integration-transaction"
+        older_qr_webhook["data"]["id"],
+        qr_payment["data"]["payment"]["id"]
     );
-    assert_eq!(
-        confirmed_qr_webhook["data"]["webhook_signature_verified"],
-        true
-    );
-    let (status, duplicate_qr_webhook) = response_json(
-        &router,
-        Request::post("/webhooks/payments/openbcb")
-            .header("content-type", "application/json")
-            .header("x-openbcb-signature", &openbcb_signature)
-            .body(Body::from(openbcb_event))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(duplicate_qr_webhook["duplicate"], true);
     let binance_event = json!({
         "bizData": {
             "prepayId": "binance-integration-transaction",
@@ -1636,8 +1674,8 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
             .unwrap(),
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(rejected_binance_webhook["data"]["status"], "rejected");
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(rejected_binance_webhook["errors"].is_array());
     let paypal_event = json!({
         "event_type": "PAYMENT.CAPTURE.DENIED",
         "resource": {
@@ -1647,29 +1685,16 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         }
     })
     .to_string();
-    let paypal_transmission_id = "paypal-transmission-integration";
-    let paypal_transmission_time = "2026-08-06T12:00:00Z";
-    let paypal_message = format!(
-        "{paypal_transmission_id}|{paypal_transmission_time}|paypal-integration-webhook|{}",
-        test_crc32(paypal_event.as_bytes())
-    );
-    let paypal_signature =
-        test_hmac_sha256(b"paypal-integration-secret", paypal_message.as_bytes());
     let (status, rejected_paypal_webhook) = response_json(
         &router,
         Request::post("/webhooks/payments/paypal")
             .header("content-type", "application/json")
-            .header("paypal-transmission-id", paypal_transmission_id)
-            .header("paypal-transmission-time", paypal_transmission_time)
-            .header("paypal-cert-url", "https://api-m.sandbox.paypal.com/cert")
-            .header("paypal-auth-algo", "SHA256withRSA")
-            .header("paypal-transmission-sig", paypal_signature)
             .body(Body::from(paypal_event))
             .unwrap(),
     )
     .await;
-    assert_eq!(status, axum::http::StatusCode::OK);
-    assert_eq!(rejected_paypal_webhook["data"]["status"], "rejected");
+    assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(rejected_paypal_webhook["errors"].is_array());
     let (status, empty_maintenance_plans) = response_json(
         &router,
         Request::get("/api/v1/maintenance/plans")
