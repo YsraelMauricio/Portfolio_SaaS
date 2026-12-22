@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, feat/rust-axum-migration]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -39,6 +39,8 @@ jobs:
           --health-retries 5
     env:
       DATABASE_URL: postgres://portfolio_saas:portfolio_saas@127.0.0.1:5432/portfolio_saas
+      TEST_DATABASE_URL: postgres://portfolio_saas:portfolio_saas@127.0.0.1:5432/portfolio_saas
+      TEST_REDIS_URL: redis://127.0.0.1:6379
       DB_HOST: 127.0.0.1
       DB_PORT: 5432
       DB_DATABASE: portfolio_saas
@@ -51,29 +53,54 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Detect Rust backend source
+        id: rust-source
+        shell: bash
+        run: |
+          if [[ -f backend-rust/Cargo.toml ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Explain skipped Rust checks
+        if: steps.rust-source.outputs.available != 'true'
+        run: echo "Rust backend source is not present in this branch; Rust checks will run when backend-rust/Cargo.toml is added."
+
       - name: Install Rust
+        if: steps.rust-source.outputs.available == 'true'
         uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
 
       - name: Cache Cargo artifacts
+        if: steps.rust-source.outputs.available == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend-rust -> target
 
       - name: Check formatting
+        if: steps.rust-source.outputs.available == 'true'
         working-directory: backend-rust
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
+        if: steps.rust-source.outputs.available == 'true'
         working-directory: backend-rust
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run tests
+        if: steps.rust-source.outputs.available == 'true'
         working-directory: backend-rust
         run: cargo test --locked --all-features
 
+      - name: Run isolated PostgreSQL and Redis integration test
+        if: steps.rust-source.outputs.available == 'true'
+        working-directory: backend-rust
+        run: cargo test --locked --test quote_api -- --ignored
+
       - name: Build release binary
+        if: steps.rust-source.outputs.available == 'true'
         working-directory: backend-rust
         run: cargo build --release --locked --bin portfolio-saas
 
@@ -86,7 +113,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '26.15.1'
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -104,7 +131,28 @@ jobs:
 
       - name: Run build
         working-directory: frontend
-        run: npm run build
+        run: npm run build -- --webpack
+
+      - name: Detect Playwright suite
+        id: playwright-suite
+        working-directory: frontend
+        shell: bash
+        run: |
+          if [[ -f playwright.config.ts ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Chromium for Playwright
+        if: steps.playwright-suite.outputs.available == 'true'
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser regression suite
+        if: steps.playwright-suite.outputs.available == 'true'
+        working-directory: frontend
+        run: npm run test:e2e
 
   infrastructure:
     name: Compose and container build
@@ -138,5 +186,20 @@ jobs:
           DOCUMENSO_DB_PASSWORD: ci-only-not-secret
         run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.production.yml config --quiet
 
+      - name: Detect Rust backend source
+        id: rust-source
+        shell: bash
+        run: |
+          if [[ -f backend-rust/Cargo.toml ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build Rust release image
+        if: steps.rust-source.outputs.available == 'true'
         run: docker build --file infra/Dockerfile.backend --tag portfolio-saas-backend:ci .
+
+      - name: Explain skipped Rust image build
+        if: steps.rust-source.outputs.available != 'true'
+        run: echo "Rust backend source is not present in this branch; the image build will run when backend-rust/Cargo.toml is added."
