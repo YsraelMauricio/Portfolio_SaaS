@@ -1,11 +1,26 @@
 use axum::{body::Body, http::Request};
 use hmac::{Hmac, KeyInit, Mac};
-use portfolio_saas::{AppState, PaymentWebhookConfig, build_router, refresh_dashboard_metrics};
+use portfolio_saas::{
+    AppState, PaymentWebhookConfig, anonymize_expired_accounts, build_router,
+    refresh_dashboard_metrics,
+};
 use redis::Client as RedisClient;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
+
+#[derive(sqlx::FromRow)]
+struct AnonymizedAccount {
+    name: String,
+    email: String,
+    password: Option<String>,
+    remember_token: Option<String>,
+    two_factor_secret: Option<String>,
+    two_factor_enabled: bool,
+    exit_survey_reason: Option<String>,
+    anonymized_at: Option<chrono::NaiveDateTime>,
+}
 
 async fn response_json(
     router: &axum::Router,
@@ -2444,6 +2459,98 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(limited["errors"].as_array().unwrap().len(), 1);
+
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ('account_retention_days', '60') \
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let expired_user_id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (name, email, password, remember_token, two_factor_secret, \
+         two_factor_enabled, deleted_at, exit_survey_reason) \
+         VALUES ('Expired Account', 'expired@example.test', 'secret-hash', 'remember-me', \
+         'two-factor-secret', TRUE, now() - INTERVAL '61 days', 'retain only during window') \
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let retained_user_id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (name, email, password, deleted_at) \
+         VALUES ('Retained Account', 'retained@example.test', 'secret-hash', \
+         now() - INTERVAL '59 days') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO quotes (user_id, product_type_id, estimated_price_min, estimated_price_max, \
+         estimated_days_min, estimated_days_max, status, locale) \
+         VALUES ($1, $2, 300, 400, 5, 8, 'saved', 'en')",
+    )
+    .bind(expired_user_id)
+    .bind(product_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO browser_sessions (token_hash, csrf_hash, user_id, expires_at) \
+         VALUES ($1, $2, $3, now() + INTERVAL '1 day')",
+    )
+    .bind(vec![71_u8; 32])
+    .bind(vec![72_u8; 32])
+    .bind(expired_user_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let anonymized_count = anonymize_expired_accounts(&pool).await.unwrap();
+    assert_eq!(anonymized_count, 1);
+    let expired_user: AnonymizedAccount = sqlx::query_as(
+        "SELECT name, email, password, remember_token, two_factor_secret, \
+             two_factor_enabled, exit_survey_reason, anonymized_at FROM users WHERE id = $1",
+    )
+    .bind(expired_user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        expired_user.name,
+        format!("Deleted User #{expired_user_id}")
+    );
+    assert_eq!(
+        expired_user.email,
+        format!("deleted-{expired_user_id}@anonymous")
+    );
+    assert!(expired_user.password.is_none());
+    assert!(expired_user.remember_token.is_none());
+    assert!(expired_user.two_factor_secret.is_none());
+    assert!(!expired_user.two_factor_enabled);
+    assert!(expired_user.exit_survey_reason.is_none());
+    assert!(expired_user.anonymized_at.is_some());
+    let retained_anonymized_at: Option<chrono::NaiveDateTime> =
+        sqlx::query_scalar("SELECT anonymized_at FROM users WHERE id = $1")
+            .bind(retained_user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(retained_anonymized_at.is_none());
+    let retained_quote_owner: i64 = sqlx::query_scalar(
+        "SELECT user_id FROM quotes WHERE user_id = $1 ORDER BY id DESC LIMIT 1",
+    )
+    .bind(expired_user_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(retained_quote_owner, expired_user_id);
+    let remaining_sessions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM browser_sessions WHERE user_id = $1")
+            .bind(expired_user_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining_sessions, 0);
 
     drop(router);
     pool.close().await;

@@ -1,6 +1,8 @@
 use std::{env, net::SocketAddr, time::Duration};
 
-use portfolio_saas::{AppState, build_router, refresh_dashboard_metrics};
+use portfolio_saas::{
+    AppState, anonymize_expired_accounts, build_router, refresh_dashboard_metrics,
+};
 use redis::Client as RedisClient;
 use sqlx::postgres::PgPoolOptions;
 use tokio::{signal, time::interval};
@@ -84,8 +86,12 @@ async fn scheduler() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(error) = refresh_dashboard_metrics(&pool).await {
         tracing::error!(%error, "initial dashboard metrics refresh failed");
     }
+    if let Err(error) = anonymize_expired_accounts(&pool).await {
+        tracing::error!(%error, "initial account anonymization failed");
+    }
     info!("scheduler is refreshing dashboard metrics every minute");
     let mut refresh = interval(Duration::from_secs(60));
+    let mut anonymize = interval(Duration::from_secs(24 * 60 * 60));
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
     loop {
@@ -93,6 +99,13 @@ async fn scheduler() -> Result<(), Box<dyn std::error::Error>> {
             _ = refresh.tick() => {
                 if let Err(error) = refresh_dashboard_metrics(&pool).await {
                     tracing::error!(%error, "dashboard metrics refresh failed");
+                }
+            }
+            _ = anonymize.tick() => {
+                match anonymize_expired_accounts(&pool).await {
+                    Ok(count) if count > 0 => info!(count, "expired accounts anonymized"),
+                    Ok(_) => {},
+                    Err(error) => tracing::error!(%error, "account anonymization failed"),
                 }
             }
             _ = &mut shutdown => break,

@@ -5,6 +5,7 @@ mod blog;
 mod content;
 mod contracts;
 mod errors;
+mod jobs;
 mod maintenance;
 mod media;
 mod payments;
@@ -31,6 +32,7 @@ use url::Url;
 
 pub use admin_dashboard::refresh_dashboard_metrics;
 pub use errors::ApiError;
+pub use jobs::anonymize_expired_accounts;
 
 #[derive(Clone)]
 pub struct AppState {
