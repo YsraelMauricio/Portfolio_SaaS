@@ -1,4 +1,5 @@
 mod auth;
+mod blog;
 mod content;
 mod errors;
 mod quotes;
@@ -85,6 +86,12 @@ pub fn build_router(state: AppState) -> Router {
                     "/testimonials",
                     axum::routing::post(content::store_testimonial),
                 )
+                .route("/blog/posts", get(blog::public_posts))
+                .route("/blog/posts/{slug}", get(blog::public_post))
+                .route(
+                    "/blog/posts/{id}/comments",
+                    axum::routing::post(blog::store_comment),
+                )
                 .route("/quotes/categories", get(quotes::categories))
                 .route("/quotes/product-types", get(quotes::product_types))
                 .route("/quotes/modifiers", get(quotes::modifiers))
@@ -103,6 +110,11 @@ pub fn build_router(state: AppState) -> Router {
                     axum::routing::patch(content::update_profile_links),
                 )
                 .route("/testimonials", get(content::admin_testimonials))
+                .route("/blog/comments", get(blog::admin_comments))
+                .route(
+                    "/blog/comments/{id}/moderate",
+                    axum::routing::patch(blog::moderate_comment),
+                )
                 .route(
                     "/testimonials/{id}/approve",
                     axum::routing::patch(content::approve_testimonial),

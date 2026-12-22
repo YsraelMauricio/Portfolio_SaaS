@@ -350,6 +350,21 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(preserved_snapshot, frozen_snapshot);
 
     let (category_id, product_id, full_stack_id, ux_basic_id) = seed(&pool).await;
+    let blog_post_id: i64 = sqlx::query_scalar(
+        "INSERT INTO blog_posts (author_id, slug, pillar, status, published_at) \
+         VALUES (1, 'welcome-to-the-portfolio', 'educational', 'published', now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO blog_post_translations (blog_post_id, locale, title, summary, content, meta_title, meta_description) \
+         VALUES ($1, 'en', 'Welcome', 'A brief introduction.', 'Full article body.', 'Welcome SEO', 'Welcome description')",
+    )
+    .bind(blog_post_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     let redis = RedisClient::open(redis_url)
         .unwrap()
         .get_connection_manager()
@@ -385,6 +400,29 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(public_testimonials["data"].as_array().unwrap().len(), 0);
+    let (status, posts) = response_json(
+        &router,
+        Request::get("/api/v1/blog/posts?locale=en&pillar=educational")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(posts["meta"]["total"], 1);
+    assert_eq!(posts["data"][0]["translations"][0]["title"], "Welcome");
+    let (status, blog_post) = response_json(
+        &router,
+        Request::get("/api/v1/blog/posts/welcome-to-the-portfolio?locale=en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        blog_post["data"]["translations"][0]["content"],
+        "Full article body."
+    );
+    assert_eq!(blog_post["data"]["comments"].as_array().unwrap().len(), 0);
 
     let (status, categories) = response_json(
         &router,
@@ -640,6 +678,21 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(legacy_login["data"]["user"]["email"], "legacy@example.test");
     let legacy_session = response_cookie(&legacy_cookies, "portfolio_session");
+    let (status, submitted_comment, _) = response_json_and_headers(
+        &router,
+        Request::post(format!("/api/v1/blog/posts/{blog_post_id}/comments"))
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                format!("portfolio_session={legacy_session}; XSRF-TOKEN={legacy_csrf}"),
+            )
+            .header("x-xsrf-token", &legacy_csrf)
+            .body(Body::from(json!({"content": "Helpful post."}).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(submitted_comment["data"]["status"], "pending");
     assert!(
         sqlx::query_scalar::<_, String>(
             "SELECT password FROM users WHERE email = 'legacy@example.test'",
@@ -727,6 +780,41 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(admin_queue["data"].as_array().unwrap().len(), 1);
+    let (status, admin_comment_queue) = response_json(
+        &router,
+        Request::get("/api/v1/admin/blog/comments?status=pending")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(admin_comment_queue["data"].as_array().unwrap().len(), 1);
+    let comment_id = submitted_comment["data"]["id"].as_i64().unwrap();
+    let (status, moderated_comment) = response_json(
+        &router,
+        Request::patch(format!("/api/v1/admin/blog/comments/{comment_id}/moderate"))
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(json!({"status": "approved"}).to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(moderated_comment["data"]["status"], "approved");
+    let (status, updated_post) = response_json(
+        &router,
+        Request::get("/api/v1/blog/posts/welcome-to-the-portfolio?locale=en")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        updated_post["data"]["comments"].as_array().unwrap().len(),
+        1
+    );
     let testimonial_id = submitted_testimonial["data"]["id"].as_i64().unwrap();
     let (status, approved_testimonial) = response_json(
         &router,
