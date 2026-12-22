@@ -142,7 +142,7 @@
 
 This phase supersedes Laravel-specific implementation tasks while preserving the documented product scope and PostgreSQL data. Every task gets its own specialist branch and commit. A task is checked only after its tests pass, its PR is reviewed, and the approved change has merged.
 
-- [ ] P9-1: Orchestrator — run a reproducible defect audit of public, client, and admin flows; record each defect with steps, expected result, and regression test.
+- [ ] P9-1: Orchestrator — run a reproducible defect audit of public, client, and admin flows; record each defect with steps, expected result, and regression test. Baseline findings and known environment limits are tracked in [`DEFECT_AUDIT.md`](DEFECT_AUDIT.md); defects remain open until their regression checks pass.
 - [ ] P9-2: Docs/Tests — update project architecture, API/auth contract, security rules, tests, plan, agent prompts, and task ownership for Rust/Axum and zero-cost tooling (D17/D18).
 - [ ] P9-3: Backend — create the Rust/Axum service skeleton, configuration loading, health/readiness endpoints, shared error envelope, tracing, and API router structure.
 - [ ] P9-4: Database — port the PostgreSQL schema to versioned SQL migrations; prove fresh install and upgrade/restore preserve records, constraints, media references, and signed snapshots.
