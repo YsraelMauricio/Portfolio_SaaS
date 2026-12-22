@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
-    extract::{Query, State, rejection::QueryRejection},
+    extract::{Path, Query, State, rejection::JsonRejection, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
 };
 use redis::Script;
@@ -10,13 +10,34 @@ use rust_decimal::{Decimal, RoundingStrategy, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, Row};
+use sqlx::{FromRow, Row, postgres::PgRow};
 
-use crate::{ApiError, AppState};
+use crate::{ApiError, AppState, auth};
 
 const CALCULATE_LIMIT: i64 = 30;
 const CALCULATE_WINDOW_SECONDS: i64 = 60;
+const SAVE_LIMIT: i64 = 10;
+const LEAD_LIMIT: i64 = 5;
+const DEFAULT_QUOTES_PER_PAGE: i64 = 20;
+const MAX_QUOTES_PER_PAGE: i64 = 100;
 const NEXT_START_DATE_DEFAULT: &str = "As soon as possible — typically within 2 weeks";
+
+const SAVED_QUOTE_SELECT: &str = "SELECT q.id, q.user_id, q.product_type_id, \
+    q.estimated_price_min::TEXT AS estimated_price_min, \
+    q.estimated_price_max::TEXT AS estimated_price_max, q.estimated_days_min, \
+    q.estimated_days_max, q.currency, q.status, q.is_test, q.locale, q.quote_snapshot, \
+    q.created_at, q.updated_at, pt.name AS current_product_type_name, pt.slug, \
+    pt.service_category_id, COALESCE(q.quote_snapshot->>'product_type_name', pt.name) \
+    AS product_type_name, COALESCE(selected.modifiers, '[]'::JSONB) AS modifiers \
+    FROM quotes q JOIN product_types pt ON pt.id = q.product_type_id \
+    LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object( \
+        'id', m.id, 'name', m.name, 'price_impact_usd', m.price_impact_usd::TEXT, \
+        'time_impact_days', m.time_impact_days, 'impact_type', m.impact_type) \
+        ORDER BY g.sort_order, m.sort_order, m.id) AS modifiers \
+        FROM quote_modifiers qm JOIN modifiers m ON m.id = qm.modifier_id \
+        JOIN modifier_groups g ON g.id = m.modifier_group_id WHERE qm.quote_id = q.id) selected \
+    ON TRUE WHERE q.user_id = $1 AND ($2::BIGINT IS NULL OR q.id = $2) \
+    ORDER BY q.created_at DESC, q.id DESC LIMIT $3 OFFSET $4";
 
 #[derive(Debug, Serialize)]
 struct Category {
@@ -190,14 +211,31 @@ pub(crate) async fn modifiers(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CalculateQuoteRequest {
     product_type_id: i64,
     #[serde(default)]
     modifier_ids: Vec<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveQuoteRequest {
+    product_type_id: i64,
+    #[serde(default)]
+    modifier_ids: Vec<i64>,
+    locale: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct MineQuotesFilter {
+    page: Option<i64>,
+    per_page: Option<i64>,
+}
+
 #[derive(Debug, FromRow)]
 struct ProductQuoteRow {
+    name: String,
     base_price_usd: Decimal,
     base_days_min: i32,
     base_days_max: i32,
@@ -206,11 +244,19 @@ struct ProductQuoteRow {
 
 #[derive(Debug, FromRow)]
 struct QuoteModifierRow {
+    name: String,
     modifier_group_id: i64,
     allows_multiple: bool,
     price_impact_usd: Decimal,
     time_impact_days: i32,
     impact_type: String,
+}
+
+#[derive(Debug)]
+struct CalculatedQuote {
+    product_type: ProductQuoteRow,
+    modifiers: Vec<QuoteModifierRow>,
+    estimate: QuoteEstimate,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -229,51 +275,291 @@ pub(crate) async fn calculate(
     let Json(request) = request.map_err(|_| {
         ApiError::BadRequest("The quote calculation request is invalid.".to_owned())
     })?;
-    apply_rate_limit(&state, &headers).await?;
-    if request.product_type_id <= 0 {
+    apply_rate_limit(&state, &headers, "calculate", CALCULATE_LIMIT).await?;
+    let calculation =
+        calculate_quote(&state, request.product_type_id, &request.modifier_ids).await?;
+    let estimate = calculation.estimate;
+    Ok((
+        StatusCode::OK,
+        Json(json!({"data": {
+            "estimated_price_min": decimal_number(estimate.estimated_price_min),
+            "estimated_price_max": decimal_number(estimate.estimated_price_max),
+            "estimated_days_min": estimate.estimated_days_min,
+            "estimated_days_max": estimate.estimated_days_max
+        }})),
+    ))
+}
+
+pub(crate) async fn save(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<SaveQuoteRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let session = auth::authenticated_session(&state, &headers).await?;
+    auth::verify_session_csrf(&headers, &session)?;
+    apply_rate_limit(&state, &headers, "save", SAVE_LIMIT).await?;
+    let Json(request) =
+        request.map_err(|_| ApiError::BadRequest("The quote save request is invalid.".into()))?;
+    if !matches!(request.locale.as_str(), "en" | "es") {
+        return Err(ApiError::BadRequest(
+            "The locale field must be en or es.".into(),
+        ));
+    }
+
+    let calculation =
+        calculate_quote(&state, request.product_type_id, &request.modifier_ids).await?;
+    let estimate = &calculation.estimate;
+    let snapshot = json!({
+        "product_type_name": calculation.product_type.name,
+        "price_usd": estimate.estimated_price_max.to_f64().ok_or(ApiError::Internal)?,
+        "estimated_days_min": estimate.estimated_days_min,
+        "estimated_days_max": estimate.estimated_days_max,
+        "modifiers": calculation.modifiers.iter().map(|modifier| modifier.name.clone()).collect::<Vec<_>>(),
+        "technologies": []
+    });
+
+    let mut transaction = state.db.begin().await?;
+    let owner_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND deleted_at IS NULL)",
+    )
+    .bind(session.user_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !owner_active {
+        return Err(ApiError::Unauthorized);
+    }
+    let quote_id: i64 = sqlx::query_scalar(
+        "INSERT INTO quotes (user_id, product_type_id, estimated_price_min, estimated_price_max, \
+         estimated_days_min, estimated_days_max, currency, status, locale, quote_snapshot) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'USD', 'saved', $7, $8) RETURNING id",
+    )
+    .bind(session.user_id)
+    .bind(request.product_type_id)
+    .bind(estimate.estimated_price_min)
+    .bind(estimate.estimated_price_max)
+    .bind(estimate.estimated_days_min)
+    .bind(estimate.estimated_days_max)
+    .bind(&request.locale)
+    .bind(&snapshot)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !request.modifier_ids.is_empty() {
+        sqlx::query(
+            "INSERT INTO quote_modifiers (quote_id, modifier_id) \
+             SELECT $1, selected.modifier_id FROM UNNEST($2::BIGINT[]) AS selected(modifier_id)",
+        )
+        .bind(quote_id)
+        .bind(&request.modifier_ids)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await?;
+
+    let quote = load_quote(&state, quote_id, session.user_id)
+        .await?
+        .ok_or(ApiError::Internal)?;
+    Ok((StatusCode::CREATED, Json(json!({"data": quote}))))
+}
+
+pub(crate) async fn mine(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    filter: Result<Query<MineQuotesFilter>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let session = auth::authenticated_session(&state, &headers).await?;
+    let Query(filter) = filter
+        .map_err(|_| ApiError::BadRequest("The quote list parameters are invalid.".into()))?;
+    let page = filter.page.unwrap_or(1);
+    let per_page = filter.per_page.unwrap_or(DEFAULT_QUOTES_PER_PAGE);
+    if page < 1 || !(1..=MAX_QUOTES_PER_PAGE).contains(&per_page) {
+        return Err(ApiError::BadRequest(
+            "The quote list pagination is invalid.".into(),
+        ));
+    }
+    let offset = page.saturating_sub(1).saturating_mul(per_page);
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quotes WHERE user_id = $1")
+        .bind(session.user_id)
+        .fetch_one(&state.db)
+        .await?;
+    let rows = sqlx::query(SAVED_QUOTE_SELECT)
+        .bind(session.user_id)
+        .bind(None::<i64>)
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&state.db)
+        .await?;
+    let data = rows.into_iter().map(saved_quote_value).collect::<Vec<_>>();
+    Ok(Json(json!({
+        "data": data,
+        "meta": {
+            "current_page": page,
+            "last_page": ((total + per_page - 1) / per_page).max(1),
+            "per_page": per_page,
+            "total": total
+        }
+    })))
+}
+
+pub(crate) async fn send_as_lead(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(quote_id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let session = auth::authenticated_session(&state, &headers).await?;
+    auth::verify_session_csrf(&headers, &session)?;
+    apply_rate_limit(&state, &headers, "send-as-lead", LEAD_LIMIT).await?;
+    if quote_id <= 0 {
+        return Err(ApiError::BadRequest("The quote id is invalid.".into()));
+    }
+
+    let mut transaction = state.db.begin().await?;
+    let quote = sqlx::query(
+        "SELECT q.status, q.is_test FROM quotes q JOIN users u ON u.id = q.user_id \
+         WHERE q.id = $1 AND q.user_id = $2 AND u.deleted_at IS NULL FOR UPDATE OF q",
+    )
+    .bind(quote_id)
+    .bind(session.user_id)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or_else(|| ApiError::NotFound("Quote not found.".into()))?;
+    let status: String = quote.get("status");
+    if status == "saved" {
+        let is_test: bool = quote.get("is_test");
+        sqlx::query("UPDATE quotes SET status = 'sent_as_lead', updated_at = now() WHERE id = $1")
+            .bind(quote_id)
+            .execute(&mut *transaction)
+            .await?;
+        let notification_data = json!({
+            "event": "quote_lead",
+            "title": "New quote lead",
+            "quote_id": quote_id,
+            "is_test": is_test
+        })
+        .to_string();
+        let notified_admins = sqlx::query(
+            "INSERT INTO notifications (id, type, notifiable_type, notifiable_id, data, created_at, updated_at) \
+             SELECT gen_random_uuid(), 'App\\Notifications\\QuoteLeadReceived', \
+             'App\\Models\\User', admin.id, $1, now(), now() \
+             FROM users admin JOIN model_has_roles role_assignment ON role_assignment.model_id = admin.id \
+             AND role_assignment.model_type = 'App\\Models\\User' \
+             JOIN roles role_row ON role_row.id = role_assignment.role_id \
+             WHERE role_row.name = 'admin' AND role_row.guard_name = 'web' \
+             AND admin.deleted_at IS NULL",
+        )
+        .bind(notification_data)
+        .execute(&mut *transaction)
+        .await?;
+        if notified_admins.rows_affected() == 0 {
+            return Err(ApiError::Unavailable(
+                "admin lead notifications are not configured",
+            ));
+        }
+    } else if status != "sent_as_lead" {
+        return Err(ApiError::Conflict(
+            "The quote cannot be sent as a lead.".into(),
+        ));
+    }
+    transaction.commit().await?;
+
+    let quote = load_quote(&state, quote_id, session.user_id)
+        .await?
+        .ok_or(ApiError::Internal)?;
+    Ok(Json(json!({"data": quote})))
+}
+
+async fn load_quote(
+    state: &AppState,
+    quote_id: i64,
+    user_id: i64,
+) -> Result<Option<Value>, ApiError> {
+    sqlx::query(SAVED_QUOTE_SELECT)
+        .bind(user_id)
+        .bind(Some(quote_id))
+        .bind(1_i64)
+        .bind(0_i64)
+        .fetch_optional(&state.db)
+        .await
+        .map(|row| row.map(saved_quote_value))
+        .map_err(ApiError::from)
+}
+
+fn saved_quote_value(row: PgRow) -> Value {
+    json!({
+        "id": row.get::<i64, _>("id"),
+        "user_id": row.get::<Option<i64>, _>("user_id"),
+        "product_type_id": row.get::<i64, _>("product_type_id"),
+        "estimated_price_min": row.get::<String, _>("estimated_price_min"),
+        "estimated_price_max": row.get::<String, _>("estimated_price_max"),
+        "estimated_days_min": row.get::<i32, _>("estimated_days_min"),
+        "estimated_days_max": row.get::<i32, _>("estimated_days_max"),
+        "currency": row.get::<String, _>("currency"),
+        "status": row.get::<String, _>("status"),
+        "is_test": row.get::<bool, _>("is_test"),
+        "locale": row.get::<String, _>("locale"),
+        "quote_snapshot": row.get::<Option<Value>, _>("quote_snapshot"),
+        "created_at": row.get::<chrono::NaiveDateTime, _>("created_at"),
+        "updated_at": row.get::<chrono::NaiveDateTime, _>("updated_at"),
+        "product_type": {
+            "id": row.get::<i64, _>("product_type_id"),
+            "name": row.get::<String, _>("product_type_name"),
+            "slug": row.get::<String, _>("slug"),
+            "service_category_id": row.get::<i64, _>("service_category_id")
+        },
+        "modifiers": row.get::<Value, _>("modifiers")
+    })
+}
+
+async fn calculate_quote(
+    state: &AppState,
+    product_type_id: i64,
+    modifier_ids: &[i64],
+) -> Result<CalculatedQuote, ApiError> {
+    if product_type_id <= 0 {
         return Err(ApiError::BadRequest(
             "The product_type_id field is invalid.".to_owned(),
         ));
     }
-    if request.modifier_ids.len() > 64 {
+    if modifier_ids.len() > 64 {
         return Err(ApiError::BadRequest(
             "No more than 64 modifiers may be selected.".to_owned(),
         ));
     }
     let product = sqlx::query_as::<_, ProductQuoteRow>(
-        "SELECT pt.base_price_usd, pt.base_days_min, pt.base_days_max, pt.is_floor_not_ceiling \
-         FROM product_types pt JOIN service_categories c ON c.id = pt.service_category_id \
+        "SELECT pt.name, pt.base_price_usd, pt.base_days_min, pt.base_days_max, \
+         pt.is_floor_not_ceiling FROM product_types pt \
+         JOIN service_categories c ON c.id = pt.service_category_id \
          WHERE pt.id = $1 AND pt.active = TRUE AND c.active = TRUE",
     )
-    .bind(request.product_type_id)
+    .bind(product_type_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| {
         ApiError::BadRequest("The selected product_type_id is invalid or inactive.".into())
     })?;
 
-    let mut selected = HashSet::with_capacity(request.modifier_ids.len());
-    for id in &request.modifier_ids {
-        if !selected.insert(*id) {
+    let mut selected = HashSet::with_capacity(modifier_ids.len());
+    for id in modifier_ids {
+        if *id <= 0 || !selected.insert(*id) {
             return Err(ApiError::BadRequest(
-                "The modifier_ids list contains a duplicate modifier.".to_owned(),
+                "The modifier_ids list contains an invalid or duplicate modifier.".to_owned(),
             ));
         }
     }
     let mut modifiers = Vec::new();
-    if !request.modifier_ids.is_empty() {
+    if !modifier_ids.is_empty() {
         modifiers = sqlx::query_as::<_, QuoteModifierRow>(
-            "SELECT m.id, m.modifier_group_id, g.allows_multiple, m.price_impact_usd, \
-             m.time_impact_days, m.impact_type \
+            "SELECT m.name, m.modifier_group_id, g.allows_multiple, \
+             m.price_impact_usd, m.time_impact_days, m.impact_type \
              FROM modifiers m JOIN modifier_groups g ON g.id = m.modifier_group_id \
              WHERE m.id = ANY($1) AND m.active = TRUE \
-             AND (g.product_type_id = $2 OR g.product_type_id IS NULL) ORDER BY m.id",
+             AND (g.product_type_id = $2 OR g.product_type_id IS NULL) \
+             ORDER BY g.sort_order, m.sort_order, m.id",
         )
-        .bind(&request.modifier_ids)
-        .bind(request.product_type_id)
+        .bind(modifier_ids)
+        .bind(product_type_id)
         .fetch_all(&state.db)
         .await?;
-        if modifiers.len() != request.modifier_ids.len() {
+        if modifiers.len() != modifier_ids.len() {
             return Err(ApiError::BadRequest(
                 "One or more selected modifiers are invalid, inactive, or incompatible with this product type.".to_owned(),
             ));
@@ -307,18 +593,19 @@ pub(crate) async fn calculate(
             })
             .collect(),
     );
-    Ok((
-        StatusCode::OK,
-        Json(json!({"data": {
-            "estimated_price_min": decimal_number(estimate.estimated_price_min),
-            "estimated_price_max": decimal_number(estimate.estimated_price_max),
-            "estimated_days_min": estimate.estimated_days_min,
-            "estimated_days_max": estimate.estimated_days_max
-        }})),
-    ))
+    Ok(CalculatedQuote {
+        product_type: product,
+        modifiers,
+        estimate,
+    })
 }
 
-async fn apply_rate_limit(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+async fn apply_rate_limit(
+    state: &AppState,
+    headers: &HeaderMap,
+    action: &str,
+    limit: i64,
+) -> Result<(), ApiError> {
     let mut connection = state.redis.clone().ok_or(ApiError::Unavailable(
         "quote rate limiter is not configured",
     ))?;
@@ -353,7 +640,7 @@ async fn apply_rate_limit(state: &AppState, headers: &HeaderMap) -> Result<(), A
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let key = format!("rate:quotes:calculate:{digest_hex}");
+    let key = format!("rate:quotes:{action}:{digest_hex}");
     let count: i64 = Script::new(
         "local count = redis.call('INCR', KEYS[1]); \
          if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; \
@@ -364,7 +651,7 @@ async fn apply_rate_limit(state: &AppState, headers: &HeaderMap) -> Result<(), A
     .invoke_async(&mut connection)
     .await
     .map_err(|_| ApiError::Unavailable("quote rate limiter is unavailable"))?;
-    if count > CALCULATE_LIMIT {
+    if count > limit {
         return Err(ApiError::TooManyRequests);
     }
     Ok(())

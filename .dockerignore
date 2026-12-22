@@ -1,0 +1,19 @@
+# Keep build contexts reproducible and prevent local artifacts from inflating images.
+.git
+.github
+**/.git
+**/node_modules
+**/.next
+**/target
+**/playwright-report
+**/test-results
+**/coverage
+**/.turbo
+**/dist
+**/build
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+**/.DS_Store

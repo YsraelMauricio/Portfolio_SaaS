@@ -117,13 +117,39 @@ pub(crate) async fn create(
 async fn build_snapshot_from_quote(state: &AppState, quote_id: i64) -> Result<Value, ApiError> {
     let quote = sqlx::query(
         "SELECT q.estimated_price_max, q.estimated_price_min, q.estimated_days_min, \
-         q.estimated_days_max, pt.name AS product_type_name FROM quotes q \
+         q.estimated_days_max, q.quote_snapshot, pt.name AS product_type_name FROM quotes q \
          LEFT JOIN product_types pt ON pt.id = q.product_type_id WHERE q.id = $1",
     )
     .bind(quote_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| ApiError::NotFound("The project's quote was not found.".into()))?;
+    let saved_snapshot: Option<Value> = quote.try_get("quote_snapshot")?;
+    if let Some(snapshot) = saved_snapshot
+        && snapshot
+            .get("product_type_name")
+            .and_then(Value::as_str)
+            .is_some()
+        && snapshot.get("price_usd").and_then(Value::as_f64).is_some()
+        && snapshot
+            .get("estimated_days_min")
+            .and_then(Value::as_i64)
+            .is_some()
+        && snapshot
+            .get("estimated_days_max")
+            .and_then(Value::as_i64)
+            .is_some()
+        && snapshot
+            .get("modifiers")
+            .and_then(Value::as_array)
+            .is_some()
+        && snapshot
+            .get("technologies")
+            .and_then(Value::as_array)
+            .is_some()
+    {
+        return Ok(snapshot);
+    }
     let modifiers = sqlx::query_scalar::<_, String>(
         "SELECT m.name FROM quote_modifiers qm JOIN modifiers m ON m.id = qm.modifier_id \
          WHERE qm.quote_id = $1 ORDER BY m.sort_order, m.id",

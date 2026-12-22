@@ -32,7 +32,7 @@ impl IntoResponse for ApiError {
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::TooManyRequests => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "Too many quote calculations. Please wait a minute and try again.".to_owned(),
+                "Too many requests. Please wait a minute and try again.".to_owned(),
             ),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.to_owned()),
             Self::Internal => (

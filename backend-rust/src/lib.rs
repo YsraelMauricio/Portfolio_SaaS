@@ -180,6 +180,12 @@ pub fn build_router(state: AppState) -> Router {
                 .route("/quotes/product-types", get(quotes::product_types))
                 .route("/quotes/modifiers", get(quotes::modifiers))
                 .route("/quotes/calculate", axum::routing::post(quotes::calculate))
+                .route("/quotes/save", axum::routing::post(quotes::save))
+                .route("/quotes/mine", get(quotes::mine))
+                .route(
+                    "/quotes/{id}/send-as-lead",
+                    axum::routing::post(quotes::send_as_lead),
+                )
                 .route(
                     "/quotes/next-available-start-date",
                     get(quotes::next_available_start_date),

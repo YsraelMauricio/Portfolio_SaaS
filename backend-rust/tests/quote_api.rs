@@ -2577,6 +2577,321 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
             .unwrap();
     assert_eq!(remaining_sessions, 0);
 
+    let (_, _, quote_csrf_cookies) = response_json_and_headers(
+        &router,
+        Request::get("/sanctum/csrf-cookie")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let quote_csrf = response_cookie(&quote_csrf_cookies, "XSRF-TOKEN");
+    let (status, quote_client, quote_client_cookies) = response_json_and_headers(
+        &router,
+        Request::post("/api/v1/auth/register")
+            .header("content-type", "application/json")
+            .header("cookie", format!("XSRF-TOKEN={quote_csrf}"))
+            .header("x-xsrf-token", &quote_csrf)
+            .body(Body::from(
+                json!({
+                    "name": "Saved Quote Client",
+                    "email": "saved-quote-client@example.test",
+                    "password": "Passw0rd!123",
+                    "password_confirmation": "Passw0rd!123"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let quote_client_id = quote_client["data"]["user"]["id"].as_i64().unwrap();
+    let quote_client_session = response_cookie(&quote_client_cookies, "portfolio_session");
+    let quote_client_cookie =
+        format!("portfolio_session={quote_client_session}; XSRF-TOKEN={quote_csrf}");
+
+    let (status, _) = response_json(
+        &router,
+        Request::post("/api/v1/quotes/save")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"product_type_id": product_id, "locale": "en"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED);
+    let (status, _) = response_json(
+        &router,
+        Request::post("/api/v1/quotes/save")
+            .header("content-type", "application/json")
+            .header("cookie", &quote_client_cookie)
+            .body(Body::from(
+                json!({"product_type_id": product_id, "locale": "en"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::FORBIDDEN);
+    let (status, _) = response_json(
+        &router,
+        Request::post("/api/v1/quotes/save")
+            .header("content-type", "application/json")
+            .header("cookie", &quote_client_cookie)
+            .header("x-xsrf-token", &quote_csrf)
+            .body(Body::from(
+                json!({
+                    "product_type_id": product_id,
+                    "modifier_ids": [full_stack_id],
+                    "locale": "fr"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, forged_quote) = response_json(
+        &router,
+        Request::post("/api/v1/quotes/save")
+            .header("content-type", "application/json")
+            .header("cookie", &quote_client_cookie)
+            .header("x-xsrf-token", &quote_csrf)
+            .body(Body::from(
+                json!({
+                    "product_type_id": product_id,
+                    "modifier_ids": [full_stack_id],
+                    "locale": "es",
+                    "estimated_price_min": 1,
+                    "user_id": admin_id,
+                    "is_test": true
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(forged_quote["errors"].as_array().unwrap().len(), 1);
+    let (status, saved_quote) = response_json(
+        &router,
+        Request::post("/api/v1/quotes/save")
+            .header("content-type", "application/json")
+            .header("cookie", &quote_client_cookie)
+            .header("x-xsrf-token", &quote_csrf)
+            .body(Body::from(
+                json!({
+                    "product_type_id": product_id,
+                    "modifier_ids": [full_stack_id],
+                    "locale": "es"
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let saved_quote_id = saved_quote["data"]["id"].as_i64().unwrap();
+    assert_eq!(saved_quote["data"]["user_id"], quote_client_id);
+    assert_eq!(saved_quote["data"]["status"], "saved");
+    assert_eq!(saved_quote["data"]["is_test"], false);
+    assert_eq!(saved_quote["data"]["estimated_price_min"], "850.00");
+    assert_eq!(saved_quote["data"]["estimated_price_max"], "977.50");
+    assert_eq!(
+        saved_quote["data"]["quote_snapshot"]["product_type_name"],
+        "Landing page"
+    );
+    assert_eq!(
+        saved_quote["data"]["quote_snapshot"]["modifiers"][0],
+        "Full stack"
+    );
+    let stored_modifiers: Vec<i64> =
+        sqlx::query_scalar("SELECT modifier_id FROM quote_modifiers WHERE quote_id = $1")
+            .bind(saved_quote_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_modifiers, vec![full_stack_id]);
+
+    let (status, own_quotes) = response_json(
+        &router,
+        Request::get("/api/v1/quotes/mine")
+            .header("cookie", &quote_client_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(own_quotes["meta"]["total"], 1);
+    assert_eq!(own_quotes["data"][0]["id"], saved_quote_id);
+    let (status, admin_quotes) = response_json(
+        &router,
+        Request::get("/api/v1/quotes/mine")
+            .header("cookie", &admin_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(
+        admin_quotes["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|quote| {
+                quote["user_id"].as_i64() == Some(admin_id)
+                    && quote["id"].as_i64() != Some(saved_quote_id)
+            })
+    );
+    let (status, _) = response_json(
+        &router,
+        Request::post(format!("/api/v1/quotes/{saved_quote_id}/send-as-lead"))
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .header("x-forwarded-for", "192.0.2.200")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
+    let notification_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM notifications WHERE type = 'App\\Notifications\\QuoteLeadReceived' \
+         AND notifiable_id = $1",
+    )
+    .bind(admin_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(notification_count, 0);
+
+    let lead_ip = format!("quote-lead-integration-{run_id}");
+    let (status, sent_quote) = response_json(
+        &router,
+        Request::post(format!("/api/v1/quotes/{saved_quote_id}/send-as-lead"))
+            .header("cookie", &quote_client_cookie)
+            .header("x-xsrf-token", &quote_csrf)
+            .header("x-forwarded-for", &lead_ip)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(sent_quote["data"]["status"], "sent_as_lead");
+    let (status, _) = response_json(
+        &router,
+        Request::post(format!("/api/v1/quotes/{saved_quote_id}/send-as-lead"))
+            .header("cookie", &quote_client_cookie)
+            .header("x-xsrf-token", &quote_csrf)
+            .header("x-forwarded-for", &lead_ip)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let notification_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM notifications WHERE type = 'App\\Notifications\\QuoteLeadReceived' \
+         AND notifiable_id = $1",
+    )
+    .bind(admin_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(notification_count, 1);
+    let notification_payload: String = sqlx::query_scalar(
+        "SELECT data FROM notifications WHERE type = 'App\\Notifications\\QuoteLeadReceived' \
+         AND notifiable_id = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(admin_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let notification_payload: Value = serde_json::from_str(&notification_payload).unwrap();
+    assert_eq!(notification_payload["quote_id"], saved_quote_id);
+    assert_eq!(notification_payload["is_test"], false);
+    for attempt in 2..5 {
+        let (status, _) = response_json(
+            &router,
+            Request::post(format!("/api/v1/quotes/{saved_quote_id}/send-as-lead"))
+                .header("cookie", &quote_client_cookie)
+                .header("x-xsrf-token", &quote_csrf)
+                .header("x-forwarded-for", &lead_ip)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::OK,
+            "idempotent retry {attempt}"
+        );
+    }
+    let (status, _) = response_json(
+        &router,
+        Request::post(format!("/api/v1/quotes/{saved_quote_id}/send-as-lead"))
+            .header("cookie", &quote_client_cookie)
+            .header("x-xsrf-token", &quote_csrf)
+            .header("x-forwarded-for", &lead_ip)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::TOO_MANY_REQUESTS);
+    let notification_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM notifications WHERE type = 'App\\Notifications\\QuoteLeadReceived' \
+         AND notifiable_id = $1",
+    )
+    .bind(admin_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(notification_count, 1);
+
+    sqlx::query("UPDATE product_types SET name = 'Changed after quote', base_price_usd = 9900 WHERE id = $1")
+        .bind(product_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE modifiers SET name = 'Changed modifier', price_impact_usd = 900 WHERE id = $1",
+    )
+    .bind(full_stack_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, quote_project_id): (axum::http::StatusCode, Value) = {
+        let project_id: i64 = sqlx::query_scalar(
+            "INSERT INTO projects (quote_id, user_id, status) VALUES ($1, $2, 'submitted') RETURNING id",
+        )
+        .bind(saved_quote_id)
+        .bind(quote_client_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (status, contract) = response_json(
+            &router,
+            Request::post("/api/v1/admin/contracts")
+                .header("content-type", "application/json")
+                .header("cookie", &admin_cookie)
+                .header("x-xsrf-token", &admin_csrf)
+                .body(Body::from(json!({"project_id": project_id}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        (status, contract)
+    };
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    assert_eq!(
+        quote_project_id["data"]["quote_snapshot"]["product_type_name"],
+        "Landing page"
+    );
+    assert_eq!(
+        quote_project_id["data"]["quote_snapshot"]["price_usd"],
+        977.5
+    );
+    assert_eq!(
+        quote_project_id["data"]["quote_snapshot"]["modifiers"][0],
+        "Full stack"
+    );
+
     drop(router);
     pool.close().await;
 }

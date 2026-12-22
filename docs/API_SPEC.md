@@ -41,9 +41,9 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 **None of the four admin endpoints above ever issue a hard `DELETE`.** "Removing" a category, product type, group, or modifier is a `PATCH` setting `active: false` — a hard delete would orphan every historical `quote`/`quote_modifiers` row that already references it. Deactivated rows simply stop appearing in the public `GET` endpoints above, but stay intact for anything already quoted or contracted.
 | POST | `/quotes/calculate` | No auth — real-time calculation. Body: `{ product_type_id, modifier_ids: [] }` → `{ estimated_price_min, estimated_price_max, estimated_days_min, estimated_days_max }`. **Same field names as the `quotes` table** in `DATA_MODEL.md` on purpose — when `/quotes/save` is called afterward, it's the same object, no renaming needed. Must respond in <300ms — without this, the "real time" requirement of the quote engine (section 9) isn't met. |
 | GET | `/quotes/next-available-start-date` | Reads from `settings` (value editable by admin) — never calculated live against `projects` on every request |
-| POST | `/quotes/save` | 🔒 Persists as a row in `quotes` + `quote_modifiers` |
-| GET | `/quotes/mine` | 🔒 Client sees their own, to compare |
-| POST | `/quotes/{id}/send-as-lead` | 🔒 Changes `status` to `sent_as_lead`, triggers a notification to admin |
+| POST | `/quotes/save` | 🔒 CSRF required. Body `{ product_type_id, modifier_ids?: [], locale: "en"|"es" }`. The backend validates active catalog IDs, rejects any client-supplied price fields, and recalculates all estimate fields from PostgreSQL. Creates an owned `saved` quote and pivot rows in one transaction with `is_test: false`. Returns `201` with the saved quote and its frozen `quote_snapshot` (product name, max quoted price, timeline, selected modifier names, and technologies). Limit: 10 saves/minute per IP+session. |
+| GET | `/quotes/mine?page=&per_page=` | 🔒 Lists only the authenticated user's quotes, newest first; defaults to page 1 and 20 rows, maximum 100 per page. Response `data` remains an array with pagination in `meta`. Quote labels use the frozen snapshot; pre-migration rows fall back to current catalog labels. |
+| POST | `/quotes/{id}/send-as-lead` | 🔒 CSRF required. Changes only the owner's `saved` quote to `sent_as_lead`; a row lock makes retries idempotent. In the same transaction it creates one durable database notification per active admin in the Laravel-compatible `notifications` table. Non-owners receive 404. Limit: 5 attempts/minute per IP+session. |
 
 ---
 
@@ -164,7 +164,7 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 
 ## 11. Cross-cutting rules (apply to every endpoint above)
 
-- **Rate limiting:** `POST /quotes/calculate` — 30 requests/minute per IP+session (legitimate frequent use during wizard interaction, still bounded); `POST /auth/login` — 5 attempts/minute per IP (brute-force protection, section 17). Exact figures, enforced by the Rust backend.
+- **Rate limiting:** `POST /quotes/calculate` — 30 requests/minute; `POST /quotes/save` — 10/minute; `POST /quotes/{id}/send-as-lead` — 5/minute, each per IP+session; `POST /auth/login` — 5 attempts/minute per IP (brute-force protection, section 17). Exact figures, enforced by the Rust backend.
 - **CORS:** only the frontend's own domain is allow-listed.
 - **`is_test`:** every write endpoint under `/admin/*` that creates a `quote`, `project`, `payment`, or `contract` must accept an optional `is_test` flag in the body — defaults to `false`.
 - **Payment webhooks:** verify the signature first; deduplicate an existing `provider_transaction_id`; otherwise match exactly one initiated pending payment by `provider_checkout_id`, method, project, and signed contract. A missing reference or unmatched checkout is rejected and never creates a payment. PayPal fails closed until API-backed verification is configured.
