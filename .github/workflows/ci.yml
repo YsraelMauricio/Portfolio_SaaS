@@ -50,6 +50,7 @@ jobs:
       DB_DATABASE: portfolio_saas
       DB_USERNAME: portfolio_saas
       DB_PASSWORD: portfolio_saas
+      APP_KEY: 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6379
       REDIS_PASSWORD: ""
