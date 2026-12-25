@@ -262,7 +262,21 @@ async fn stream_media(media: MediaRow) -> Result<Response, ApiError> {
 }
 
 pub(crate) async fn find_media_path(id: i64, file_name: &str) -> Result<Option<PathBuf>, ApiError> {
-    let root = media_root();
+    find_media_path_in_root(&media_root(), id, file_name)
+        .await
+        .map_err(|_| ApiError::Unavailable("media storage is unavailable"))
+}
+
+async fn find_media_path_in_root(
+    root: &std::path::Path,
+    id: i64,
+    file_name: &str,
+) -> std::io::Result<Option<PathBuf>> {
+    let canonical_root = match tokio::fs::canonicalize(root).await {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let candidates = [
         root.join(id.to_string()).join(file_name),
         root.join("app/public").join(id.to_string()).join(file_name),
@@ -270,10 +284,14 @@ pub(crate) async fn find_media_path(id: i64, file_name: &str) -> Result<Option<P
             .join(id.to_string())
             .join(file_name),
     ];
-    for path in candidates {
-        if tokio::fs::metadata(&path)
-            .await
-            .is_ok_and(|metadata| metadata.is_file())
+    for candidate in candidates {
+        let Ok(path) = tokio::fs::canonicalize(candidate).await else {
+            continue;
+        };
+        if path.starts_with(&canonical_root)
+            && tokio::fs::metadata(&path)
+                .await
+                .is_ok_and(|metadata| metadata.is_file())
         {
             return Ok(Some(path));
         }
@@ -330,4 +348,62 @@ fn validate_cv_file(filename: &str, bytes: &[u8]) -> Result<(String, String), Ap
         ));
     }
     Ok((sanitized, mime_type.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_media_path_in_root;
+    use std::{path::PathBuf, time::SystemTime};
+
+    fn temporary_root() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "portfolio-media-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[tokio::test]
+    async fn media_lookup_rejects_traversal_and_symlinks_outside_root() {
+        let parent = temporary_root();
+        let root = parent.join("media");
+        let media_dir = root.join("17");
+        tokio::fs::create_dir_all(&media_dir).await.unwrap();
+        tokio::fs::write(parent.join("outside.txt"), b"outside")
+            .await
+            .unwrap();
+        tokio::fs::write(media_dir.join("inside.txt"), b"inside")
+            .await
+            .unwrap();
+
+        assert!(
+            find_media_path_in_root(&root, 17, "../../outside.txt")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            find_media_path_in_root(&root, 17, "inside.txt")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(parent.join("outside.txt"), media_dir.join("linked.txt"))
+                .unwrap();
+            assert!(
+                find_media_path_in_root(&root, 17, "linked.txt")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        tokio::fs::remove_dir_all(parent).await.unwrap();
+    }
 }

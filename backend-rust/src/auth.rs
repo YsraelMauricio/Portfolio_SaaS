@@ -7,7 +7,7 @@ use argon2::{
 };
 use axum::{
     Json,
-    extract::{State, rejection::JsonRejection},
+    extract::{ConnectInfo, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Row};
+use std::net::SocketAddr;
 use subtle::ConstantTimeEq;
 use totp_rs::{Builder, Secret};
 
@@ -31,6 +32,8 @@ const CSRF_HEADER: &str = "x-xsrf-token";
 const LARAVEL_USER_TYPE: &str = "App\\Models\\User";
 const LOGIN_LIMIT: i64 = 5;
 const LOGIN_WINDOW_SECONDS: i64 = 60;
+const TOTP_FAILURE_LIMIT: i64 = 5;
+const TOTP_FAILURE_WINDOW_SECONDS: i64 = 600;
 const TOTP_ISSUER: &str = "Portfolio SaaS";
 
 #[derive(Debug, Deserialize)]
@@ -179,9 +182,10 @@ pub(crate) async fn register(
 pub(crate) async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
     request: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    apply_login_rate_limit(&state, &headers).await?;
+    apply_login_rate_limit(&state, &headers, peer.0).await?;
     verify_pre_auth_csrf(&state, &headers).await?;
     let Json(request) =
         request.map_err(|_| ApiError::BadRequest("The login request is invalid.".to_owned()))?;
@@ -323,7 +327,32 @@ pub(crate) async fn verify_two_factor(
         .build()
         .map_err(|_| ApiError::Unavailable("TOTP setup is unavailable"))?;
     if totp.check_current(&request.code).is_none() {
+        let mut connection = state
+            .redis
+            .clone()
+            .ok_or(ApiError::Unavailable("2FA rate limiter is not configured"))?;
+        let count: i64 = Script::new(
+            "local count = redis.call('INCR', KEYS[1]); \
+             if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; \
+             return count",
+        )
+        .key(format!("rate:auth:2fa:verify:{}", session.user_id))
+        .arg(TOTP_FAILURE_WINDOW_SECONDS)
+        .invoke_async(&mut connection)
+        .await
+        .map_err(|_| ApiError::Unavailable("2FA rate limiter is unavailable"))?;
+        if count >= TOTP_FAILURE_LIMIT {
+            return Err(ApiError::TooManyRequests);
+        }
         return Err(ApiError::BadRequest("The provided code is invalid.".into()));
+    }
+
+    if let Some(mut connection) = state.redis.clone() {
+        let _: i64 = redis::cmd("DEL")
+            .arg(format!("rate:auth:2fa:verify:{}", session.user_id))
+            .query_async(&mut connection)
+            .await
+            .map_err(|_| ApiError::Unavailable("2FA rate limiter is unavailable"))?;
     }
 
     let mut tx = state.db.begin().await?;
@@ -690,22 +719,15 @@ pub(crate) async fn logout(
     Ok(response)
 }
 
-async fn apply_login_rate_limit(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+async fn apply_login_rate_limit(
+    state: &AppState,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+) -> Result<(), ApiError> {
     let mut connection = state.redis.clone().ok_or(ApiError::Unavailable(
         "login rate limiter is not configured",
     ))?;
-    let forwarded_for = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim);
-    let ip = forwarded_for
-        .or_else(|| {
-            headers
-                .get("x-real-ip")
-                .and_then(|value| value.to_str().ok())
-        })
-        .unwrap_or("unknown-ip");
+    let ip = crate::trusted_client_ip(headers, peer);
     let digest = Sha256::digest(ip.as_bytes());
     let digest_hex = digest
         .iter()

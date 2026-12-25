@@ -1,4 +1,4 @@
-use axum::{body::Body, http::Request};
+use axum::{body::Body, extract::ConnectInfo, http::Request};
 use hmac::{Hmac, KeyInit, Mac};
 use portfolio_saas::{
     AppState, PaymentWebhookConfig, anonymize_expired_accounts, build_router,
@@ -8,6 +8,8 @@ use redis::Client as RedisClient;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha512};
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::net::SocketAddr;
+use totp_rs::{Builder, Secret};
 use tower::ServiceExt;
 
 #[derive(sqlx::FromRow)]
@@ -32,8 +34,16 @@ async fn response_json(
 
 async fn response_json_and_headers(
     router: &axum::Router,
-    request: Request<Body>,
+    mut request: Request<Body>,
 ) -> (axum::http::StatusCode, Value, Vec<String>) {
+    let peer = request
+        .headers()
+        .get("x-test-peer")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<SocketAddr>().ok())
+        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 4000)));
+    request.headers_mut().remove("x-test-peer");
+    request.extensions_mut().insert(ConnectInfo(peer));
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let cookies = response
@@ -458,7 +468,7 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .execute(&pool)
     .await
     .unwrap();
-    let redis = RedisClient::open(redis_url)
+    let redis = RedisClient::open(redis_url.clone())
         .unwrap()
         .get_connection_manager()
         .await
@@ -478,8 +488,8 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let login_rate_ip = format!("auth-integration-{run_id}");
-    let quote_rate_ip = format!("quote-integration-{run_id}");
+    let login_rate_ip = format!("198.51.100.{}", (run_id % 200) + 1);
+    let quote_rate_ip = format!("203.0.113.{}", ((run_id / 200) % 200) + 1);
 
     let (status, public_links) = response_json(
         &router,
@@ -799,7 +809,9 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         &router,
         Request::post("/api/v1/auth/login")
             .header("content-type", "application/json")
-            .header("x-forwarded-for", "192.0.2.53")
+            .header("x-test-peer", "192.0.2.53:4000")
+            .header("x-real-ip", "203.0.113.240")
+            .header("x-forwarded-for", "198.51.100.255")
             .header("cookie", format!("XSRF-TOKEN={legacy_csrf}"))
             .header("x-xsrf-token", &legacy_csrf)
             .body(Body::from(
@@ -893,6 +905,106 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     .await
     .unwrap();
     let admin_cookie = format!("portfolio_session={admin_token}; XSRF-TOKEN={admin_csrf}");
+    let totp_admin_id: i64 = sqlx::query_scalar(
+        "INSERT INTO users (name, email, password, two_factor_enabled) \
+         VALUES ('TOTP Admin', 'totp-admin@example.test', NULL, FALSE) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO model_has_roles (role_id, model_type, model_id) \
+         SELECT id, $1, $2 FROM roles WHERE name = 'admin' AND guard_name = 'web'",
+    )
+    .bind("App\\Models\\User")
+    .bind(totp_admin_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let totp_token = "c3".repeat(32);
+    let totp_csrf = "d4".repeat(32);
+    sqlx::query(
+        "INSERT INTO browser_sessions (token_hash, csrf_hash, user_id, expires_at) \
+         VALUES ($1, $2, $3, now() + INTERVAL '1 hour')",
+    )
+    .bind(Sha256::digest(totp_token.as_bytes()).to_vec())
+    .bind(Sha256::digest(totp_csrf.as_bytes()).to_vec())
+    .bind(totp_admin_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let totp_cookie = format!("portfolio_session={totp_token}; XSRF-TOKEN={totp_csrf}");
+    let (status, setup) = response_json(
+        &router,
+        Request::post("/api/v1/auth/2fa/enable")
+            .header("cookie", &totp_cookie)
+            .header("x-xsrf-token", &totp_csrf)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let secret = setup["data"]["secret"].as_str().unwrap();
+    let totp = Builder::new()
+        .with_secret(Secret::try_from_base32(secret).unwrap())
+        .build()
+        .unwrap();
+    let valid_code = totp.generate_current().to_string();
+    let invalid_code = (0..1_000_000)
+        .map(|code| format!("{code:06}"))
+        .find(|code| totp.check_current(code).is_none())
+        .unwrap();
+    let verification_request = |code: &str| {
+        Request::post("/api/v1/auth/2fa/verify")
+            .header("content-type", "application/json")
+            .header("cookie", &totp_cookie)
+            .header("x-xsrf-token", &totp_csrf)
+            .body(Body::from(json!({"code": code}).to_string()))
+            .unwrap()
+    };
+    for attempt in 0..5 {
+        let (status, _) = response_json(&router, verification_request(&invalid_code)).await;
+        let expected = if attempt == 4 {
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+        } else {
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        };
+        assert_eq!(status, expected, "invalid TOTP attempt {attempt}");
+    }
+    let totp_rate_key = format!("rate:auth:2fa:verify:{totp_admin_id}");
+    let mut redis_connection = RedisClient::open(redis_url)
+        .unwrap()
+        .get_connection_manager()
+        .await
+        .unwrap();
+    let ttl: i64 = redis::cmd("TTL")
+        .arg(&totp_rate_key)
+        .query_async(&mut redis_connection)
+        .await
+        .unwrap();
+    assert!(
+        (1..=600).contains(&ttl),
+        "2FA lockout expires within ten minutes"
+    );
+    let (status, verified) = response_json(&router, verification_request(&valid_code)).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert!(verified["data"]["message"].is_string());
+    let remaining: i64 = redis::cmd("EXISTS")
+        .arg(&totp_rate_key)
+        .query_async(&mut redis_connection)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0, "successful verification clears the limiter");
+    for attempt in 0..4 {
+        let (status, _) = response_json(&router, verification_request(&invalid_code)).await;
+        assert_eq!(
+            status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "after reset {attempt}"
+        );
+    }
+    let (status, _) = response_json(&router, verification_request(&invalid_code)).await;
+    assert_eq!(status, axum::http::StatusCode::TOO_MANY_REQUESTS);
     let development_project_ids = sqlx::query_scalar::<_, i64>(
         "INSERT INTO projects (user_id, status, is_test) VALUES ($1, 'in_development', FALSE), \
          ($1, 'in_development', FALSE), ($1, 'in_development', TRUE) RETURNING id",
@@ -961,6 +1073,13 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     sqlx::query(
         "INSERT INTO users (name, email, password, deleted_at) VALUES \
          ('Deleted User', 'deleted@example.test', NULL, now() - INTERVAL '1 day')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (name, email, password, deleted_at) VALUES \
+         ('Expired but not anonymized', 'expired@example.test', NULL, now() - INTERVAL '61 days')",
     )
     .execute(&pool)
     .await
@@ -1055,6 +1174,17 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(deleted_users["data"].as_array().unwrap().len(), 1);
     assert_eq!(deleted_users["data"][0]["name"], "Deleted User");
+    assert!(
+        deleted_users["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|user| user["email"] != "expired@example.test")
+    );
+    sqlx::query("DELETE FROM users WHERE email = 'expired@example.test'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (status, account_export) = response_json(
         &router,
         Request::get("/api/v1/account/export")
@@ -1628,6 +1758,49 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
             second_qr_payment["data"]["payment"]["id"].as_i64()
         ]
     );
+    let (status, binance_payment) = response_json(
+        &router,
+        Request::post("/api/v1/payments/initiate")
+            .header("content-type", "application/json")
+            .header("cookie", &admin_cookie)
+            .header("x-xsrf-token", &admin_csrf)
+            .body(Body::from(
+                json!({"project_id": recalibration_project_id, "method": "binance_pay"})
+                    .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED);
+    let binance_payment_id = binance_payment["data"]["payment"]["id"].as_i64().unwrap();
+    let colliding_binance_event = json!({
+        "bizData": {
+            "prepayId": "openbcb-integration-transaction",
+            "merchantTradeNo": binance_payment["data"]["provider_data"]["provider_checkout_id"],
+            "project_id": recalibration_project_id,
+            "amount_usd": 3000,
+            "status": "PAY_SUCCESS"
+        }
+    })
+    .to_string();
+    let colliding_binance_signature = test_hmac_sha512(
+        b"binance-integration-secret",
+        colliding_binance_event.as_bytes(),
+    );
+    let (collision_status, collision_result) = response_json(
+        &router,
+        Request::post("/webhooks/payments/binance")
+            .header("content-type", "application/json")
+            .header("binancepay-signature", colliding_binance_signature)
+            .body(Body::from(colliding_binance_event))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(collision_status, axum::http::StatusCode::OK);
+    assert_eq!(collision_result["data"]["id"], binance_payment_id);
+    assert_eq!(collision_result["data"]["method"], "binance_pay");
+    assert_eq!(collision_result["data"]["status"], "confirmed");
+    assert_eq!(collision_result["duplicate"], false);
     let older_qr_event = json!({
         "transaction_id": "openbcb-integration-transaction-older",
         "project_id": recalibration_project_id,
@@ -2422,7 +2595,9 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
             &router,
             Request::post("/api/v1/auth/login")
                 .header("content-type", "application/json")
-                .header("x-forwarded-for", &login_rate_ip)
+                .header("x-test-peer", format!("{login_rate_ip}:4000"))
+                .header("x-real-ip", format!("203.0.113.{attempt}"))
+                .header("x-forwarded-for", format!("203.0.113.{attempt}"))
                 .header("cookie", format!("XSRF-TOKEN={legacy_csrf}"))
                 .header("x-xsrf-token", &legacy_csrf)
                 .body(Body::from(
@@ -2442,7 +2617,9 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         &router,
         Request::post("/api/v1/auth/login")
             .header("content-type", "application/json")
-            .header("x-forwarded-for", &login_rate_ip)
+            .header("x-test-peer", format!("{login_rate_ip}:4000"))
+            .header("x-real-ip", "203.0.113.250")
+            .header("x-forwarded-for", "203.0.113.250")
             .header("cookie", format!("XSRF-TOKEN={legacy_csrf}"))
             .header("x-xsrf-token", &legacy_csrf)
             .body(Body::from(
@@ -2460,7 +2637,9 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
             &router,
             Request::post("/api/v1/quotes/calculate")
                 .header("content-type", "application/json")
-                .header("x-forwarded-for", &quote_rate_ip)
+                .header("x-test-peer", format!("{quote_rate_ip}:4000"))
+                .header("x-real-ip", format!("198.51.100.{index}"))
+                .header("x-forwarded-for", format!("203.0.113.{index}"))
                 .header("cookie", "portfolio_session=rate-limit")
                 .body(Body::from(
                     json!({"product_type_id": product_id}).to_string(),
@@ -2474,6 +2653,8 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         &router,
         Request::post("/api/v1/quotes/calculate")
             .header("content-type", "application/json")
+            .header("x-test-peer", format!("{quote_rate_ip}:4000"))
+            .header("x-real-ip", "198.51.100.250")
             .header("x-forwarded-for", &quote_rate_ip)
             .header("cookie", "portfolio_session=rate-limit")
             .body(Body::from(

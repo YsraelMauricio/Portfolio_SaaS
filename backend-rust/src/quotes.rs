@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use axum::{
     Json,
-    extract::{Path, Query, State, rejection::JsonRejection, rejection::QueryRejection},
+    extract::{
+        ConnectInfo, Path, Query, State, rejection::JsonRejection, rejection::QueryRejection,
+    },
     http::{HeaderMap, StatusCode},
 };
 use redis::Script;
@@ -11,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, Row, postgres::PgRow};
+use std::net::SocketAddr;
 
 use crate::{ApiError, AppState, auth};
 
@@ -270,12 +273,13 @@ struct QuoteEstimate {
 pub(crate) async fn calculate(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
     request: Result<Json<CalculateQuoteRequest>, axum::extract::rejection::JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let Json(request) = request.map_err(|_| {
         ApiError::BadRequest("The quote calculation request is invalid.".to_owned())
     })?;
-    apply_rate_limit(&state, &headers, "calculate", CALCULATE_LIMIT).await?;
+    apply_rate_limit(&state, &headers, peer.0, "calculate", CALCULATE_LIMIT).await?;
     let calculation =
         calculate_quote(&state, request.product_type_id, &request.modifier_ids).await?;
     let estimate = calculation.estimate;
@@ -293,11 +297,12 @@ pub(crate) async fn calculate(
 pub(crate) async fn save(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
     request: Result<Json<SaveQuoteRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let session = auth::authenticated_session(&state, &headers).await?;
     auth::verify_session_csrf(&headers, &session)?;
-    apply_rate_limit(&state, &headers, "save", SAVE_LIMIT).await?;
+    apply_rate_limit(&state, &headers, peer.0, "save", SAVE_LIMIT).await?;
     let Json(request) =
         request.map_err(|_| ApiError::BadRequest("The quote save request is invalid.".into()))?;
     if !matches!(request.locale.as_str(), "en" | "es") {
@@ -403,11 +408,12 @@ pub(crate) async fn mine(
 pub(crate) async fn send_as_lead(
     State(state): State<AppState>,
     headers: HeaderMap,
+    peer: ConnectInfo<SocketAddr>,
     Path(quote_id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     let session = auth::authenticated_session(&state, &headers).await?;
     auth::verify_session_csrf(&headers, &session)?;
-    apply_rate_limit(&state, &headers, "send-as-lead", LEAD_LIMIT).await?;
+    apply_rate_limit(&state, &headers, peer.0, "send-as-lead", LEAD_LIMIT).await?;
     if quote_id <= 0 {
         return Err(ApiError::BadRequest("The quote id is invalid.".into()));
     }
@@ -603,24 +609,14 @@ async fn calculate_quote(
 async fn apply_rate_limit(
     state: &AppState,
     headers: &HeaderMap,
+    peer: SocketAddr,
     action: &str,
     limit: i64,
 ) -> Result<(), ApiError> {
     let mut connection = state.redis.clone().ok_or(ApiError::Unavailable(
         "quote rate limiter is not configured",
     ))?;
-    let forwarded_for = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim);
-    let ip = forwarded_for
-        .or_else(|| {
-            headers
-                .get("x-real-ip")
-                .and_then(|value| value.to_str().ok())
-        })
-        .unwrap_or("unknown-ip");
+    let ip = crate::trusted_client_ip(headers, peer);
     let session = headers
         .get(axum::http::header::COOKIE)
         .and_then(|value| value.to_str().ok())

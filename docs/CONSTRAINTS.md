@@ -12,7 +12,7 @@
 - The quote engine's categories, product types, and modifiers live in the database, never hardcoded in application code — the whole point is that the admin can add a category like a future "AI Solutions" line without a deploy.
 
 ## Money and legal
-- Every payment webhook must verify the provider's cryptographic signature **before** touching `Services/Payments/`, and check `provider_transaction_id` doesn't already exist before processing (idempotency). No exceptions, no "just for now."
+- Every payment webhook must verify the provider's cryptographic signature **before** touching `Services/Payments/`, and check the pair `(payment method, provider_transaction_id)` doesn't already exist before processing (idempotency). No exceptions, no "just for now."
 - Fixed order, never inverted: quote accepted → contract generated as draft → admin approves send → client signs → **only then** is payment requested.
 - Contracts store a frozen snapshot of price/scope/timeline at generation time. Never live-reference `quotes` or `product_types` after a contract exists.
 - Source code is always included in the delivered price. Never a paid add-on.

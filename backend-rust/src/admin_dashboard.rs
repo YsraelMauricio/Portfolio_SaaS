@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use serde_json::{Map, Value, json};
 use sqlx::Row;
 
-use crate::{ApiError, AppState, auth, quotes};
+use crate::{ApiError, AppState, auth, jobs, quotes};
 
 pub(crate) async fn metrics(
     State(state): State<AppState>,
@@ -134,10 +134,14 @@ pub(crate) async fn deleted_users(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let _admin = auth::require_admin_2fa(&state, &headers).await?;
+    let retention_days = jobs::account_retention_days(&state.db).await?;
     let rows = sqlx::query(
         "SELECT id, name, email, deleted_at, exit_survey_reason, created_at FROM users \
-         WHERE deleted_at IS NOT NULL AND anonymized_at IS NULL ORDER BY deleted_at DESC, id DESC",
+         WHERE deleted_at IS NOT NULL AND anonymized_at IS NULL \
+         AND deleted_at >= now() - ($1::BIGINT * INTERVAL '1 day') \
+         ORDER BY deleted_at DESC, id DESC",
     )
+    .bind(retention_days)
     .fetch_all(&state.db)
     .await?
     .into_iter()

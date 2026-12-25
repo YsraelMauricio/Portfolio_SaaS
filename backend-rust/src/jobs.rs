@@ -2,19 +2,23 @@ use sqlx::PgPool;
 
 const ANONYMIZATION_BATCH_SIZE: i64 = 250;
 
+pub(crate) async fn account_retention_days(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    let configured_days: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'account_retention_days'")
+            .fetch_optional(pool)
+            .await?;
+    Ok(configured_days
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(60)
+        .max(0))
+}
+
 /// Anonymizes deleted accounts after the configured retention window.
 ///
 /// Relational rows are kept intact: only identity and account recovery data are
 /// scrubbed, so quotes, projects, contracts, and payments retain their owner ID.
 pub async fn anonymize_expired_accounts(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let configured_days: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'account_retention_days'")
-            .fetch_optional(pool)
-            .await?;
-    let retention_days = configured_days
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(60)
-        .max(0);
+    let retention_days = account_retention_days(pool).await?;
 
     let mut total = 0_u64;
     loop {

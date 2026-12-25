@@ -602,7 +602,7 @@ async fn process_webhook(
         ));
     }
     let status = webhook_status(method, &event)?;
-    if let Some(existing) = existing_webhook_payment(&state.db, &transaction_id).await? {
+    if let Some(existing) = existing_webhook_payment(&state.db, method, &transaction_id).await? {
         return Ok(Json(
             json!({"data": payment_value(existing), "duplicate": true}),
         ));
@@ -619,7 +619,9 @@ async fn process_webhook(
     .fetch_optional(&mut *tx)
     .await?;
     let Some(pending) = pending else {
-        if let Some(existing) = existing_webhook_payment_tx(&mut tx, &transaction_id).await? {
+        if let Some(existing) =
+            existing_webhook_payment_tx(&mut tx, method, &transaction_id).await?
+        {
             tx.commit().await?;
             return Ok(Json(
                 json!({"data": payment_value(existing), "duplicate": true}),
@@ -705,7 +707,7 @@ async fn process_webhook(
             json!({"data": payment_value(row), "duplicate": false}),
         ));
     }
-    if let Some(existing) = existing_webhook_payment_tx(&mut tx, &transaction_id).await? {
+    if let Some(existing) = existing_webhook_payment_tx(&mut tx, method, &transaction_id).await? {
         tx.commit().await?;
         return Ok(Json(
             json!({"data": payment_value(existing), "duplicate": true}),
@@ -718,15 +720,17 @@ async fn process_webhook(
 
 async fn existing_webhook_payment(
     db: &sqlx::PgPool,
+    method: &str,
     transaction_id: &str,
 ) -> Result<Option<sqlx::postgres::PgRow>, ApiError> {
     sqlx::query(
         "SELECT id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
          exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
          webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
-         is_test, created_at, updated_at FROM payments WHERE provider_transaction_id = $1",
+         is_test, created_at, updated_at FROM payments WHERE provider_transaction_id = $1 AND method = $2",
     )
     .bind(transaction_id)
+    .bind(method)
     .fetch_optional(db)
     .await
     .map_err(ApiError::from)
@@ -734,15 +738,17 @@ async fn existing_webhook_payment(
 
 async fn existing_webhook_payment_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    method: &str,
     transaction_id: &str,
 ) -> Result<Option<sqlx::postgres::PgRow>, ApiError> {
     sqlx::query(
         "SELECT id, project_id, contract_id, amount_usd, method, local_currency, amount_local, \
          exchange_rate_used, exchange_rate_overridden_by_admin_id, provider_transaction_id, \
          webhook_signature_verified, status, proof_media_id, confirmed_by_admin_id, paid_at, \
-         is_test, created_at, updated_at FROM payments WHERE provider_transaction_id = $1",
+         is_test, created_at, updated_at FROM payments WHERE provider_transaction_id = $1 AND method = $2",
     )
     .bind(transaction_id)
+    .bind(method)
     .fetch_optional(&mut **tx)
     .await
     .map_err(ApiError::from)

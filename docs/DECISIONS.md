@@ -75,3 +75,7 @@
 
 ### D18 — Zero-cost development and chatbot operation
 **Decision:** development and testing use free/open-source software, self-hosted services, provider sandboxes, or provider plans that have no payment method and cannot fall through to paid usage. The chatbot uses only a verified free plan; when its quota or availability is exhausted, it fails safely and offers human escalation. No paid provider cascade is permitted.
+
+### D19 — Payment transaction IDs are provider-scoped
+**Alternatives considered:** keep a global unique constraint on `provider_transaction_id`; encode provider names into the stored provider transaction ID; use a composite uniqueness scope.
+**Decision:** uniqueness and webhook duplicate lookup use `(payments.method, payments.provider_transaction_id)`. Payment providers only promise transaction ID uniqueness within their own namespace; the same raw ID from two providers must not cross-acknowledge another provider's payment. Keep the provider's raw transaction ID in the existing field and enforce the scope with a composite database index.

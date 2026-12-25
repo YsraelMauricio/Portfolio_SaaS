@@ -12,7 +12,7 @@
 - **CSRF:** issue a separate CSRF cookie for the same-origin browser flow and require its value in the `X-XSRF-TOKEN` header on state-changing requests. Compare against the session-bound value in constant time. Reject missing or mismatched tokens.
 - **CORS and origin:** allow only the configured frontend origin, with credentials enabled only for that explicit origin. Validate WebSocket origins and session ownership too.
 - **OAuth:** use a cryptographically random one-time state value, validate it at callback, request only needed scopes, and bind provider identity to the correct account. Never trust an avatar URL as an upload; fetch and validate its content before storing it.
-- **2FA:** use TOTP for administrators. Encrypt the stored secret at rest. Require an authenticated admin and verified second factor on every `/admin/*` business route; enrollment and verification routes are the only setup exceptions and still require the admin identity.
+- **2FA:** use TOTP for administrators. Encrypt the stored secret at rest. Require an authenticated admin and verified second factor on every `/admin/*` business route; enrollment and verification routes are the only setup exceptions and still require the admin identity. Limit invalid verification codes to five per administrator over ten minutes across sessions; return 429 at the limit and clear the counter after successful verification.
 - **Ownership:** enforce user ownership in database queries for quotes, projects, contracts, payments, maintenance subscriptions, exports, and account deletion. Never trust a browser-supplied user ID.
 
 ---
@@ -20,7 +20,7 @@
 ## 2. Payment and contract security
 
 - Verify each payment or Documenso webhook's cryptographic signature before reading or changing business state. Reject and log invalid signatures without partial writes.
-- Enforce uniqueness of non-null `payments.provider_transaction_id` in PostgreSQL. Application checks must be paired with a transaction and the database constraint to handle concurrent deliveries.
+- Enforce provider-scoped uniqueness of non-null `(payments.method, payments.provider_transaction_id)` in PostgreSQL. Application checks must be paired with a transaction and the database constraint to handle concurrent deliveries.
 - Derive payment amounts from the signed contract's immutable `quote_snapshot`; never accept the amount as authoritative browser input.
 - Capture `exchange_rate_used` when a charge is created. A later admin rate change must not rewrite payment history.
 - Manual bank-transfer confirmation records the authenticated administrator's ID. It cannot be performed by a shared/system identity.
@@ -30,7 +30,7 @@
 
 ## 3. API and WebSocket protection
 
-- Rate limits match `API_SPEC.md`: login 5 attempts/minute/IP; quote calculation 30 requests/minute/IP+session. Return a controlled 429 response and avoid exposing login-account existence through materially different failure behavior.
+- Rate limits match `API_SPEC.md`: login 5 attempts/minute/IP; quote calculation 30 requests/minute/IP+session. Return a controlled 429 response and avoid exposing login-account existence through materially different failure behavior. The Rust API derives the IP from Axum `ConnectInfo` by default. It trusts `X-Real-IP` only when the connection peer exactly matches the configured `TRUSTED_PROXY_IP`. That variable may name only the private Nginx ingress; Nginx must overwrite both `X-Real-IP` and `X-Forwarded-For` with `$remote_addr`, never append a client-controlled forwarding chain. Rust ignores `X-Forwarded-For`; production must keep the backend unpublished outside the private service network. Direct development connections use their socket peer address.
 - Validate every request at the route boundary. Validate enum values, content type, field lengths, numeric ranges, URL schemes, and ownership. Unknown fields must not silently set privileged data.
 - Use SQLx bind parameters for all user-controlled values; never concatenate them into SQL. Use explicit transactions around multi-step auth, payment, contract, and webhook state changes.
 - Require role and 2FA checks on all admin routes, including newly added list/read endpoints. Public content routes expose only published/approved/visible records.

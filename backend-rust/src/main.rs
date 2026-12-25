@@ -56,9 +56,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::new(pool, &frontend_url)?.with_rate_limiter(redis);
     let listener = tokio::net::TcpListener::bind(bind).await?;
     info!(address = %bind, "Portfolio_SaaS API listening");
-    axum::serve(listener, build_router(state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 

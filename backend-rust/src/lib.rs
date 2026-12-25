@@ -23,6 +23,7 @@ use redis::aio::ConnectionManager;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::env;
+use std::net::{IpAddr, SocketAddr};
 use tower_http::{
     cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer},
     limit::RequestBodyLimitLayer,
@@ -330,6 +331,74 @@ pub fn build_router(state: AppState) -> Router {
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// The only client address accepted by request limiters is the value Nginx
+/// overwrites at the ingress boundary. The backend is not published directly;
+/// `X-Forwarded-For` is intentionally ignored because clients can supply it.
+pub(crate) fn trusted_client_ip(headers: &axum::http::HeaderMap, peer: SocketAddr) -> String {
+    let trusted_proxy = env::var("TRUSTED_PROXY_IP")
+        .ok()
+        .and_then(|value| value.parse::<IpAddr>().ok());
+    client_ip_for_peer(headers, peer, trusted_proxy)
+}
+
+fn client_ip_for_peer(
+    headers: &axum::http::HeaderMap,
+    peer: SocketAddr,
+    trusted_proxy: Option<IpAddr>,
+) -> String {
+    if trusted_proxy != Some(peer.ip()) {
+        return peer.ip().to_string();
+    }
+    headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<IpAddr>().ok())
+        .map(|address| address.to_string())
+        .unwrap_or_else(|| peer.ip().to_string())
+}
+
+#[cfg(test)]
+mod request_security_tests {
+    use super::client_ip_for_peer;
+    use axum::http::{HeaderMap, HeaderValue};
+    use std::net::{IpAddr, SocketAddr};
+
+    fn peer() -> SocketAddr {
+        "198.51.100.12:443".parse().unwrap()
+    }
+
+    #[test]
+    fn request_limit_identity_ignores_spoofable_forwarded_for() {
+        let mut first = HeaderMap::new();
+        first.insert("x-real-ip", HeaderValue::from_static("203.0.113.1"));
+        first.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.1"));
+        let mut second = HeaderMap::new();
+        second.insert("x-real-ip", HeaderValue::from_static("203.0.113.2"));
+        second.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.2"));
+
+        assert_eq!(client_ip_for_peer(&first, peer(), None), "198.51.100.12");
+        assert_eq!(
+            client_ip_for_peer(&first, peer(), None),
+            client_ip_for_peer(&second, peer(), None)
+        );
+        let proxy: SocketAddr = "10.0.0.2:80".parse().unwrap();
+        assert_eq!(
+            client_ip_for_peer(&first, proxy, Some(IpAddr::from([10, 0, 0, 2]))),
+            "203.0.113.1"
+        );
+    }
+
+    #[test]
+    fn untrusted_forwarding_headers_cannot_override_socket_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.1"));
+        let peer = peer();
+        assert_eq!(client_ip_for_peer(&headers, peer, None), "198.51.100.12");
+        headers.insert("x-real-ip", HeaderValue::from_static("not-an-ip"));
+        assert_eq!(client_ip_for_peer(&headers, peer, None), "198.51.100.12");
+    }
 }
 
 async fn live() -> Json<Value> {

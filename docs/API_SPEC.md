@@ -19,7 +19,7 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 | GET | `/auth/{provider}/redirect` | `provider` = `google`\|`github`\|`facebook` |
 | GET | `/auth/{provider}/callback` | Creates/links the user, imports avatar into `media` (`avatar` collection) |
 | POST | `/auth/2fa/enable` | Authenticated admin identity + CSRF required; generates a pending TOTP secret and returns `{ data: { secret, qr_code_url } }` where `qr_code_url` is an `otpauth://` URI for authenticator apps. Stored secrets use the existing Laravel encrypted-cast format and are not enabled until verification. |
-| POST | `/auth/2fa/verify` | Authenticated admin identity + CSRF required; body `{ code }` (six digits). A valid code enables TOTP and marks the current browser session verified for 12 hours. |
+| POST | `/auth/2fa/verify` | Authenticated admin identity + CSRF required; body `{ code }` (six digits). A valid code enables TOTP and marks the current browser session verified for 12 hours. Five invalid codes per admin in ten minutes return 429; a successful verification clears the counter. |
 | DELETE | `/account` | 🔒 Soft-delete — sets `users.deleted_at`. Optional body `{ exit_survey_reason }` |
 | GET | `/account/export` | 🔒 Returns JSON with all of the user's `quotes`, `projects`, `contracts` (data portability, section 16 of `PROJECT_SPEC.md`) |
 
@@ -164,7 +164,7 @@ Browser authentication uses an **HttpOnly session cookie and CSRF protection**. 
 
 ## 11. Cross-cutting rules (apply to every endpoint above)
 
-- **Rate limiting:** `POST /quotes/calculate` — 30 requests/minute; `POST /quotes/save` — 10/minute; `POST /quotes/{id}/send-as-lead` — 5/minute, each per IP+session; `POST /auth/login` — 5 attempts/minute per IP (brute-force protection, section 17). Exact figures, enforced by the Rust backend.
+- **Rate limiting:** `POST /quotes/calculate` — 30 requests/minute; `POST /quotes/save` — 10/minute; `POST /quotes/{id}/send-as-lead` — 5/minute, each per socket peer IP+session (or the original client IP from a configured trusted Nginx peer); `POST /auth/login` — 5 attempts/minute per socket peer IP (or trusted ingress client IP); `POST /auth/2fa/verify` — 5 invalid codes per admin per 10 minutes. Exact figures, enforced by the Rust backend. Only the peer configured as `TRUSTED_PROXY_IP` may supply the `X-Real-IP` client address. Nginx overwrites both `X-Real-IP` and `X-Forwarded-For` with `$remote_addr`; Rust ignores `X-Forwarded-For`.
 - **CORS:** only the frontend's own domain is allow-listed.
 - **`is_test`:** every write endpoint under `/admin/*` that creates a `quote`, `project`, `payment`, or `contract` must accept an optional `is_test` flag in the body — defaults to `false`.
 - **Payment webhooks:** verify the signature first; deduplicate an existing `provider_transaction_id`; otherwise match exactly one initiated pending payment by `provider_checkout_id`, method, project, and signed contract. A missing reference or unmatched checkout is rejected and never creates a payment. PayPal fails closed until API-backed verification is configured.
