@@ -216,6 +216,10 @@ jobs:
             echo "Nginx must not mount the private media volume." >&2
             exit 1
           fi
+          if grep -Fq '$proxy_add_x_forwarded_for' infra/nginx/default.conf; then
+            echo "Nginx must not preserve client-supplied forwarding chains." >&2
+            exit 1
+          fi
 
       - name: Verify synthetic PostgreSQL major-version restore
         timeout-minutes: 10
