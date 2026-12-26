@@ -69,6 +69,7 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      TRUSTED_PROXY_IP: ${NGINX_PROXY_IP:-172.30.255.10}
       SESSION_LIFETIME_MINUTES: ${SESSION_LIFETIME_MINUTES:-120}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
       MEDIA_ROOT: /var/lib/portfolio/media
@@ -106,6 +107,11 @@ services:
         condition: service_healthy
     volumes:
       - backend_storage:/var/lib/portfolio/media
+    networks:
+      default: {}
+      api_edge:
+        aliases:
+          - backend-api
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/health/ready"]
       interval: 30s
@@ -211,6 +217,10 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+    networks:
+      default: {}
+      api_edge:
+        ipv4_address: ${NGINX_PROXY_IP:-172.30.255.10}
 
   # ─── Support Services ────────────────────────────────────────────────────
 
@@ -406,3 +416,10 @@ volumes:
     driver: local
   mailpit_data:
     driver: local
+
+networks:
+  api_edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${API_EDGE_SUBNET:-172.30.255.0/24}

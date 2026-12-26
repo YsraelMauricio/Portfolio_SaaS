@@ -37,7 +37,7 @@ Objetivo doble: (a) generar ingresos reales vendiendo servicios de desarrollo, y
 |---|---|---|
 | Frontend | **Next.js 16** (App Router, Turbopack) + **React 19** | Node.js 26.15.1 LTS, pinned in `.nvmrc` |
 | Estilos | **Tailwind CSS 4.3** | OKLCH, container queries |
-| Backend | **Rust 1.100.1 + Axum 0.8.9 + SQLx 0.9.1** | Versiones estables fijadas en `Cargo.lock` |
+| Backend | **Rust 1.101.0 + Axum 0.8.9 + SQLx 0.9.1** | Rust fijado en `rust-toolchain.toml`; dependencias en `Cargo.lock` |
 | Base de datos | **PostgreSQL 19 objetivo** | Restaurar backup y probar migración antes del cambio mayor desde el volumen actual |
 | Cache / Colas | **Redis** | |
 | Tiempo real | **WebSockets de Rust/Axum** | Protocolo documentado en `API_SPEC.md` |

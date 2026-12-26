@@ -30,6 +30,7 @@
 ## 3. API and WebSocket protection
 
 - Rate limits match `API_SPEC.md`: login 5 attempts/minute/IP; quote calculation 30 requests/minute/IP+session. Return a controlled 429 response and avoid exposing login-account existence through materially different failure behavior.
+- Trust client IP headers only when the TCP peer matches the exact Nginx address on the dedicated internal `api_edge` network. Nginx overwrites `X-Real-IP` and `X-Forwarded-For` from the connected client address; the backend ignores forwarding headers from every other peer. Do not publish the staging or production backend port.
 - Validate every request at the route boundary. Validate enum values, content type, field lengths, numeric ranges, URL schemes, and ownership. Unknown fields must not silently set privileged data.
 - Use SQLx bind parameters for all user-controlled values; never concatenate them into SQL. Use explicit transactions around multi-step auth, payment, contract, and webhook state changes.
 - Require role and 2FA checks on all admin routes, including newly added list/read endpoints. Public content routes expose only published/approved/visible records.

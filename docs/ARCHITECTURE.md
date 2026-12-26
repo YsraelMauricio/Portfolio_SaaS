@@ -83,7 +83,9 @@ Compose keeps the existing support-service topology and data volumes. The applic
 
 Umami, Listmonk, GlitchTip, Documenso, and Mailpit remain separate support services. Support services keep their own databases and named volumes. No support-service database is merged into the business database. Service image tags and health checks are pinned/reviewed by DevOps; production secrets are supplied by the operator and never committed.
 
-Development, staging, and production use the same Rust application image with environment-specific configuration. Staging migration and restore checks run against isolated volumes. Existing local and staging volume names remain intact during backend replacement.
+Nginx and the Rust backend also share a dedicated internal `api_edge` network. Nginx has the stable address configured by `NGINX_PROXY_IP`, and the backend trusts `X-Real-IP` only from that exact address via `TRUSTED_PROXY_IP`. `API_EDGE_SUBNET` and `NGINX_PROXY_IP` may be overridden together when the default private range overlaps a host or VPN network. Nginx routes API, WebSocket, and media traffic through the backend's `backend-api` alias on this network; both services stay on the default network for the existing frontend and support-service paths. Staging and production keep the backend port unpublished.
+
+Development, staging, and production use the same Rust application image with environment-specific configuration. Staging migration and restore checks run against isolated volumes. Existing local and staging volume names remain intact during backend replacement. The project toolchain is pinned to Rust 1.101.0 in the root `rust-toolchain.toml`; Docker and CI use the same stable release.
 
 ---
 

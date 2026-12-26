@@ -1,5 +1,5 @@
 # Build from the monorepo root so Cargo can use the Rust service lockfile.
-FROM rust:1.100.1-bookworm AS builder
+FROM rust:1.101.0-bookworm AS builder
 WORKDIR /src
 
 COPY backend-rust/Cargo.toml backend-rust/Cargo.lock ./backend-rust/

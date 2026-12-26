@@ -14,6 +14,7 @@ services:
   backend:
     container_name: portfolio_staging_backend
     image: ${STAGING_BACKEND_IMAGE:-portfolio_backend:staging}
+    ports: !reset []
     environment:
       APP_ENV: staging
       FRONTEND_URL: ${STAGING_APP_URL:-https://staging.ysraelmauricio.com}
