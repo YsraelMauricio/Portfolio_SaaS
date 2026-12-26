@@ -16,6 +16,9 @@
 **/.turbo
 **/dist
 **/build
-**/.DS_Store
 *.log
 *.tmp
+.env
+.env.*
+!.env.example
+**/.DS_Store

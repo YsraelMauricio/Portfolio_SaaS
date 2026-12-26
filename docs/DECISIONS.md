@@ -76,7 +76,11 @@
 ### D18 — Zero-cost development and chatbot operation
 **Decision:** development and testing use free/open-source software, self-hosted services, provider sandboxes, or provider plans that have no payment method and cannot fall through to paid usage. The chatbot uses only a verified free plan; when its quota or availability is exhausted, it fails safely and offers human escalation. No paid provider cascade is permitted.
 
-### D19 — Trust rate-limit client identity only over a private API edge
+### D19 — Payment transaction IDs are provider-scoped
+**Alternatives considered:** keep a global unique constraint on `provider_transaction_id`; encode provider names into the stored provider transaction ID; use a composite uniqueness scope.
+**Decision:** uniqueness and webhook duplicate lookup use `(payments.method, payments.provider_transaction_id)`. Payment providers only promise transaction ID uniqueness within their own namespace; the same raw ID from two providers must not cross-acknowledge another provider's payment. Keep the provider's raw transaction ID in the existing field and enforce the scope with a composite database index.
+
+### D20 — Trust rate-limit client identity only over a private API edge
 **Alternatives considered:** trusting forwarding headers from any peer; using a broad private subnet as trusted; leaving the proxy untrusted and grouping all proxied clients into one rate-limit bucket.
 **Decision:** give Nginx and the Rust backend a dedicated internal Compose network with a configurable private subnet and a fixed, configurable Nginx address. Set `TRUSTED_PROXY_IP` to that same address. Nginx uses a backend-only alias on this network for API, WebSocket, and media proxy traffic; both services remain on the existing default network for the current frontend and support-service DNS paths. Staging and production do not publish the backend port.
 **Why:** the backend can then accept `X-Real-IP` only when the TCP peer is the exact Nginx container on a private network. This preserves per-client rate limits without trusting client-supplied forwarding chains or changing the network addressing for every service. Operators can override the subnet and Nginx address together if the default range conflicts with a host or VPN network.

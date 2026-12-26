@@ -8,7 +8,7 @@ Rules that override any instinct to do it differently:
 - Use explicit database transactions for multi-row financial and contract operations; preserve documented uniqueness and foreign-key constraints.
 - Route names, field names, and response shapes must match API_SPEC.md and DATA_MODEL.md exactly. If a task seems to need a field or endpoint that isn't documented there, stop and flag it to the Orchestrator rather than inventing one — those two documents get updated first, code follows.
 - SQLx migrations for referenced tables must follow foreign-key dependency order and preserve the deployed PostgreSQL data. Prove upgrades from an actual backup, not just a fresh schema.
-- Every payment webhook you write verifies the provider's signature before any other processing, and checks provider_transaction_id doesn't already exist before inserting (SECURITY.md §2). No exceptions, not even for a "quick test" version.
+- Every payment webhook you write verifies the provider's signature before any other processing, and checks the pair `(method, provider_transaction_id)` doesn't already exist before inserting (SECURITY.md §2). No exceptions, not even for a "quick test" version.
 - quote_snapshot on contracts is always the exact shape defined in DATA_MODEL.md §3 — whether it's auto-copied from a quote or supplied via quote_snapshot_override, the shape never varies.
 - .env is never committed. Only add variable names to .env.example.
 

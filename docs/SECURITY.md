@@ -8,10 +8,11 @@
 
 - **Password hashes:** use a vetted password-hashing implementation with Argon2id for new credentials. Continue verifying existing bcrypt hashes; upgrade them after a successful login without forcing a password reset.
 - **Browser session:** use a high-entropy opaque token in an HttpOnly, Secure-in-production, SameSite cookie. Store only a one-way token hash server-side, set an expiry, rotate on authentication, and invalidate on logout. Do not put session secrets in JavaScript storage or logs.
+- **Session cookie configuration:** Rust reads `SESSION_COOKIE_SECURE` as an explicit boolean override. If unset or invalid, it enables `Secure` for `APP_ENV=staging` and `APP_ENV=production`, and disables it for local development. `SESSION_LIFETIME_MINUTES` is canonical (5–43,200); `SESSION_LIFETIME` remains supported as a legacy minute-based alias. The session row expiry and both browser cookie max ages use the same resolved lifetime.
 - **CSRF:** issue a separate CSRF cookie for the same-origin browser flow and require its value in the `X-XSRF-TOKEN` header on state-changing requests. Compare against the session-bound value in constant time. Reject missing or mismatched tokens.
 - **CORS and origin:** allow only the configured frontend origin, with credentials enabled only for that explicit origin. Validate WebSocket origins and session ownership too.
 - **OAuth:** use a cryptographically random one-time state value, validate it at callback, request only needed scopes, and bind provider identity to the correct account. Never trust an avatar URL as an upload; fetch and validate its content before storing it.
-- **2FA:** use TOTP for administrators. Encrypt the stored secret at rest. Require an authenticated admin and verified second factor on every `/admin/*` business route; enrollment and verification routes are the only setup exceptions and still require the admin identity.
+- **2FA:** use TOTP for administrators. Encrypt the stored secret at rest. Require an authenticated admin and verified second factor on every `/admin/*` business route; enrollment and verification routes are the only setup exceptions and still require the admin identity. Limit invalid verification codes to five per administrator over ten minutes across sessions. Once the fifth failure reaches the threshold, return 429 for every subsequent code, including a correct code, until the original ten-minute Redis key expires. A correct code must not clear an active lockout; successful verification clears the counter only before the threshold.
 - **Ownership:** enforce user ownership in database queries for quotes, projects, contracts, payments, maintenance subscriptions, exports, and account deletion. Never trust a browser-supplied user ID.
 
 ---
@@ -19,7 +20,7 @@
 ## 2. Payment and contract security
 
 - Verify each payment or Documenso webhook's cryptographic signature before reading or changing business state. Reject and log invalid signatures without partial writes.
-- Enforce uniqueness of non-null `payments.provider_transaction_id` in PostgreSQL. Application checks must be paired with a transaction and the database constraint to handle concurrent deliveries.
+- Enforce provider-scoped uniqueness of non-null `(payments.method, payments.provider_transaction_id)` in PostgreSQL. Application checks must be paired with a transaction and the database constraint to handle concurrent deliveries.
 - Derive payment amounts from the signed contract's immutable `quote_snapshot`; never accept the amount as authoritative browser input.
 - Capture `exchange_rate_used` when a charge is created. A later admin rate change must not rewrite payment history.
 - Manual bank-transfer confirmation records the authenticated administrator's ID. It cannot be performed by a shared/system identity.
@@ -29,8 +30,8 @@
 
 ## 3. API and WebSocket protection
 
-- Rate limits match `API_SPEC.md`: login 5 attempts/minute/IP; quote calculation 30 requests/minute/IP+session. Return a controlled 429 response and avoid exposing login-account existence through materially different failure behavior.
-- Trust client IP headers only when the TCP peer matches the exact Nginx address on the dedicated internal `api_edge` network. Nginx overwrites `X-Real-IP` and `X-Forwarded-For` from the connected client address; the backend ignores forwarding headers from every other peer. Do not publish the staging or production backend port.
+- Rate limits match `API_SPEC.md`: login 5 attempts/minute per socket peer IP (or trusted ingress client IP); quote calculation 30 requests/minute per IP+session; quote save 10/minute; lead handoff 5/minute; and TOTP verification five invalid codes per admin in ten minutes. Return a controlled 429 response and avoid exposing login-account existence through materially different failure behavior.
+- The Rust API derives the client IP from Axum `ConnectInfo` by default. Trust `X-Real-IP` only when the TCP peer exactly matches `TRUSTED_PROXY_IP`, the Nginx address on the dedicated internal `api_edge` network. Nginx overwrites both `X-Real-IP` and `X-Forwarded-For` from the connected client address and never appends a client-controlled forwarding chain. Rust ignores `X-Forwarded-For` from every other peer. Keep staging and production backend ports unpublished; direct development connections use their socket peer address.
 - Validate every request at the route boundary. Validate enum values, content type, field lengths, numeric ranges, URL schemes, and ownership. Unknown fields must not silently set privileged data.
 - Use SQLx bind parameters for all user-controlled values; never concatenate them into SQL. Use explicit transactions around multi-step auth, payment, contract, and webhook state changes.
 - Require role and 2FA checks on all admin routes, including newly added list/read endpoints. Public content routes expose only published/approved/visible records.

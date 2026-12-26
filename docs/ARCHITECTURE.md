@@ -102,7 +102,7 @@ Development, staging, and production use the same Rust application image with en
 
 ## 6. Payments and data integrity
 
-Payment methods implement a Rust provider abstraction with one adapter per provider. The provider boundary owns checkout initiation and signature verification; shared domain logic owns payment state transitions. For every webhook, verify the signature before processing, then enforce `provider_transaction_id` idempotency at the database constraint as well as in application logic. Payment amounts derive from the signed contract's frozen quote snapshot, not browser input. See `SECURITY.md` and `API_SPEC.md` for required flow ordering.
+Payment methods implement a Rust provider abstraction with one adapter per provider. The provider boundary owns checkout initiation and signature verification; shared domain logic owns payment state transitions. For every webhook, verify the signature before processing, then enforce `(method, provider_transaction_id)` idempotency at the database constraint as well as in application logic. Payment amounts derive from the signed contract's frozen quote snapshot, not browser input. See `SECURITY.md` and `API_SPEC.md` for required flow ordering.
 
 The quote calculator reads the active category/product/modifier configuration from PostgreSQL. Price changes create history records. Contract snapshots are immutable after creation. Admin deactivation preserves records referenced by quotes or contracts.
 

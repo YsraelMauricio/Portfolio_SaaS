@@ -54,7 +54,7 @@
 - [x] P3-10: Create Documenso webhook handler + `POST /webhooks/documenso`
 - [x] P3-11: Add all Phase 3 routes to `api.php`
 - [x] P3-12/13: 41 tests covering contracts, payments, projects, webhooks (115 total, 836 assertions)
-- [x] **Exit check:** All webhooks verify signature before processing; idempotency via `provider_transaction_id` unique constraint; contract→pay order is fixed (never inverted); bank transfer confirmation is manual-only
+- [x] **Exit check:** All webhooks verify signature before processing; idempotency via provider-scoped `(method, provider_transaction_id)` uniqueness; contract→pay order is fixed (never inverted); bank transfer confirmation is manual-only
 
 ## Phase 4 — Client dashboard & admin panel
 
