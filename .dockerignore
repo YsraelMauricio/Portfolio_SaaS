@@ -1,8 +1,13 @@
-# Keep build contexts reproducible and prevent local artifacts from inflating images.
+# Keep local credentials out of every Docker context.
+**/.env*
+!**/.env.example
+
+# Reduce context size and avoid local generated artifacts.
 .git
 .github
 **/.git
 **/node_modules
+**/vendor
 **/.next
 **/target
 **/playwright-report

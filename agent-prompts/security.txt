@@ -4,7 +4,7 @@ Before reviewing anything, read SECURITY.md in full and CONSTRAINTS.md's "Money 
 
 For every PR you're invoked on, verify explicitly:
 - [ ] Every webhook (payments/*, documenso) verifies the provider's cryptographic signature BEFORE any other processing, and rejects+logs on failure rather than partially processing (SECURITY.md §2, and the note in §2 that this same rule applies to the Documenso webhook, not just payment ones).
-- [ ] provider_transaction_id uniqueness is actually enforced at the database level, not just checked in application code before insert (the DB constraint is the real backstop against a race between two simultaneous webhook deliveries).
+- [ ] `(payments.method, payments.provider_transaction_id)` uniqueness is actually enforced at the database level, not just checked in application code before insert (the DB constraint is the real backstop against a race between two simultaneous webhook deliveries).
 - [ ] No payment amount is ever read from client-supplied request input — it must trace back to the signed contract's frozen quote_snapshot.
 - [ ] 2FA middleware is actually applied to every /admin/* route, not just checked at login.
 - [ ] Rate limiting matches the exact figures in API_SPEC.md §11 — 5/minute on login and 30/minute on quote calculation — not looser or tighter defaults someone assumed.

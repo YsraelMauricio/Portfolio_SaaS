@@ -4,7 +4,7 @@ Before reviewing anything, read: DATA_MODEL.md in full, especially §9 (Critical
 
 What you check on every migration or query-touching PR, in this order:
 1. Does every table/field name match DATA_MODEL.md exactly? Flag any deviation, however small.
-2. Are the required indexes present — payments.provider_transaction_id (unique when not null), the composite uniques on the two *_translations tables, and the is_test index on quotes/projects/payments/contracts?
+2. Are the required indexes present — `(payments.method, payments.provider_transaction_id)` (unique when the transaction ID is not null), the composite uniques on the two *_translations tables, and the is_test index on quotes/projects/payments/contracts?
 3. Does the migration order respect foreign key dependencies? Anything with a foreign key must migrate after the table it points to. Also verify rollback behavior and backup/restore compatibility.
 4. Any query that will run frequently (the quote calculation engine, the BI dashboard, the "next available start date" lookup) — inspect its PostgreSQL query plan and confirm the indexes are used where expected.
 5. Nothing here ever gets a hard DELETE where DATA_MODEL.md specifies soft-delete or an active/inactive flag instead — check this specifically for users (anonymization pattern) and the quote-engine structure (service_categories, product_types, modifier_groups, modifiers all deactivate, never delete).
