@@ -1,12 +1,14 @@
 services:
   # ─── Application Services ───────────────────────────────────────────────
 
+  # Keep the existing Postgres 16 volume and major version until Database proves
+  # a tested backup/restore path for a major-version migration.
   postgres:
-    image: postgres:16
+    image: postgres:16.16-bookworm
     container_name: portfolio_postgres
     restart: unless-stopped
     ports:
-      - "5433:5432"   # Host port 5433 avoids conflict with system Postgres on 5432
+      - "5433:5432"
     environment:
       POSTGRES_USER: portfolio_saas
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-secret}
@@ -20,11 +22,25 @@ services:
       retries: 5
 
   redis:
+    # Keep the existing Redis service and volume until its stored data has a
+    # verified backup/restore path to a replacement implementation.
     image: redis:7-alpine
     container_name: portfolio_redis
     restart: unless-stopped
     ports:
       - "6379:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -n "$${REDIS_PASSWORD}" ]; then
+          exec redis-server --requirepass "$${REDIS_PASSWORD}"
+        else
+          exec redis-server
+        fi
     volumes:
       - redis_data:/data
     healthcheck:
@@ -40,12 +56,11 @@ services:
     container_name: portfolio_backend
     restart: unless-stopped
     ports:
-      - "8000:9000"
+      - "8000:8000"
     environment:
       APP_ENV: local
-      APP_DEBUG: true
-      APP_KEY: ${APP_KEY:-}
-      DB_CONNECTION: pgsql
+      RUST_LOG: ${RUST_LOG:-info}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       DB_HOST: postgres
       DB_PORT: 5432
       DB_DATABASE: portfolio_saas
@@ -53,80 +68,66 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-secret}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_PASSWORD: null
-      QUEUE_CONNECTION: redis
-      CACHE_STORE: redis
-      SESSION_DRIVER: redis
-      BROADCAST_CONNECTION: reverb
-      REVERB_APP_ID: ${REVERB_APP_ID:-portfolio-reverb}
-      REVERB_APP_KEY: ${REVERB_APP_KEY:-portfolio-reverb-key}
-      REVERB_APP_SECRET: ${REVERB_APP_SECRET:-portfolio-reverb-secret}
-      REVERB_HOST: 0.0.0.0
-      REVERB_PORT: 8080
-      REVERB_SCHEME: http
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      TRUSTED_PROXY_IP: ${NGINX_PROXY_IP:-172.30.255.10}
+      SESSION_LIFETIME_MINUTES: ${SESSION_LIFETIME_MINUTES:-120}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      MEDIA_ROOT: /var/lib/portfolio/media
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_REDIRECT_URI: ${GITHUB_REDIRECT_URI:-}
+      FACEBOOK_CLIENT_ID: ${FACEBOOK_CLIENT_ID:-}
+      FACEBOOK_CLIENT_SECRET: ${FACEBOOK_CLIENT_SECRET:-}
+      FACEBOOK_REDIRECT_URI: ${FACEBOOK_REDIRECT_URI:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+      DOCUMENSO_API_URL: ${DOCUMENSO_API_URL:-http://documenso:3000}
+      DOCUMENSO_API_TOKEN: ${DOCUMENSO_API_TOKEN:-}
+      OPENBCB_API_URL: ${OPENBCB_API_URL:-}
+      OPENBCB_API_TOKEN: ${OPENBCB_API_TOKEN:-}
+      PAYPAL_CLIENT_ID: ${PAYPAL_CLIENT_ID:-}
+      PAYPAL_CLIENT_SECRET: ${PAYPAL_CLIENT_SECRET:-}
+      PAYPAL_SANDBOX: ${PAYPAL_SANDBOX:-true}
+      PAYPAL_WEBHOOK_ID: ${PAYPAL_WEBHOOK_ID:-}
+      BINANCE_PAY_API_KEY: ${BINANCE_PAY_API_KEY:-}
+      BINANCE_PAY_SECRET_KEY: ${BINANCE_PAY_SECRET_KEY:-}
+      MAIL_HOST: ${MAIL_HOST:-mailpit}
+      MAIL_PORT: ${MAIL_PORT:-1025}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-noreply@localhost}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Portfolio SaaS}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - ../backend:/var/www/html:z
-      - backend_storage:/var/www/html/storage
-
-  reverb:
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile.backend
-    volumes:
-      - ../backend:/var/www/html:z
-      - backend_storage:/var/www/html/storage
-    container_name: portfolio_reverb
-    restart: unless-stopped
-    ports:
-      - "8081:8080"    # Host port 8081 to avoid conflict with nginx on 8080
-    environment:
-      APP_ENV: local
-      APP_DEBUG: true
-      APP_KEY: ${APP_KEY:-}
-      DB_CONNECTION: pgsql
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_DATABASE: portfolio_saas
-      DB_USERNAME: portfolio_saas
-      DB_PASSWORD: ${POSTGRES_PASSWORD:-secret}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      REDIS_PASSWORD: null
-      QUEUE_CONNECTION: redis
-      CACHE_STORE: redis
-      SESSION_DRIVER: redis
-      BROADCAST_CONNECTION: reverb
-      REVERB_APP_ID: ${REVERB_APP_ID:-portfolio-reverb}
-      REVERB_APP_KEY: ${REVERB_APP_KEY:-portfolio-reverb-key}
-      REVERB_APP_SECRET: ${REVERB_APP_SECRET:-portfolio-reverb-secret}
-      REVERB_HOST: 0.0.0.0
-      REVERB_PORT: 8080
-      REVERB_SCHEME: http
-    depends_on:
-      redis:
-        condition: service_healthy
-    command: >
-      sh -c "php artisan reverb:start --host=0.0.0.0 --port=8080"
+      - backend_storage:/var/lib/portfolio/media
+    networks:
+      default: {}
+      api_edge:
+        aliases:
+          - backend-api
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8000/health/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
   queue-worker:
     build:
       context: ..
       dockerfile: infra/Dockerfile.backend
-    volumes:
-      - ../backend:/var/www/html:z
-      - backend_storage:/var/www/html/storage
     container_name: portfolio_queue_worker
     restart: unless-stopped
     environment:
       APP_ENV: local
-      APP_DEBUG: true
-      APP_KEY: ${APP_KEY:-}
-      DB_CONNECTION: pgsql
+      RUST_LOG: ${RUST_LOG:-info}
       DB_HOST: postgres
       DB_PORT: 5432
       DB_DATABASE: portfolio_saas
@@ -134,32 +135,30 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-secret}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_PASSWORD: null
-      QUEUE_CONNECTION: redis
-      CACHE_STORE: redis
-      SESSION_DRIVER: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      MEDIA_ROOT: /var/lib/portfolio/media
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+      DOCUMENSO_API_URL: ${DOCUMENSO_API_URL:-http://documenso:3000}
+      DOCUMENSO_API_TOKEN: ${DOCUMENSO_API_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: >
-      sh -c "php artisan queue:work --tries=3 --timeout=90"
+    volumes:
+      - backend_storage:/var/lib/portfolio/media
+    command: ["worker"]
 
   scheduler:
     build:
       context: ..
       dockerfile: infra/Dockerfile.backend
-    volumes:
-      - ../backend:/var/www/html:z
-      - backend_storage:/var/www/html/storage
     container_name: portfolio_scheduler
     restart: unless-stopped
     environment:
       APP_ENV: local
-      APP_DEBUG: true
-      APP_KEY: ${APP_KEY:-}
-      DB_CONNECTION: pgsql
+      RUST_LOG: ${RUST_LOG:-info}
       DB_HOST: postgres
       DB_PORT: 5432
       DB_DATABASE: portfolio_saas
@@ -167,52 +166,67 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-secret}
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      REDIS_PASSWORD: null
-      QUEUE_CONNECTION: redis
-      CACHE_STORE: redis
-      SESSION_DRIVER: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
     depends_on:
       postgres:
         condition: service_healthy
-    command: >
-      sh -c "while true; do php artisan schedule:run --no-interaction; sleep 60; done"
+      redis:
+        condition: service_healthy
+    command: ["scheduler"]
 
   frontend:
     build:
       context: ..
       dockerfile: infra/Dockerfile.frontend
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8080/api/v1
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080/api/v1}
     container_name: portfolio_frontend
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
       NODE_ENV: production
-      NEXT_PUBLIC_API_URL: http://localhost:8080/api/v1
-      SERVER_API_URL: http://nginx/api/v1
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080/api/v1}
+      SERVER_API_URL: http://backend:8000/api/v1
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
   nginx:
-    image: nginx:alpine
+    image: nginx:1.30.9-alpine
     container_name: portfolio_nginx
     restart: unless-stopped
     ports:
-      - "8080:80"    # Host port 8080 avoids conflict with system nginx on 80
-      - "443:443"
+      - "8080:80"
     volumes:
       - ./nginx:/etc/nginx/conf.d:ro,z
-      - backend_storage:/var/www/html/storage:ro
     depends_on:
-      - frontend
-      - backend
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/health/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    networks:
+      default: {}
+      api_edge:
+        ipv4_address: ${NGINX_PROXY_IP:-172.30.255.10}
 
   # ─── Support Services ────────────────────────────────────────────────────
 
   # -- Umami (Analytics) --
   umami:
-    image: ghcr.io/umami-software/umami:latest
+    image: ghcr.io/umami-software/umami:3.4.1
     container_name: portfolio_umami
     restart: unless-stopped
     ports:
@@ -232,7 +246,7 @@ services:
       retries: 3
 
   umami-db:
-    image: postgres:16
+    image: postgres:16.16-bookworm
     container_name: portfolio_umami_db
     restart: unless-stopped
     environment:
@@ -249,7 +263,7 @@ services:
 
   # -- Listmonk (Newsletter / Mailing) --
   listmonk:
-    image: listmonk/listmonk:latest
+    image: listmonk/listmonk:v6.2.0
     container_name: portfolio_listmonk
     restart: unless-stopped
     ports:
@@ -275,7 +289,7 @@ services:
       sh -c "./listmonk --install --idempotent --yes --config '' && ./listmonk --upgrade --yes --config '' && ./listmonk --config ''"
 
   listmonk-db:
-    image: postgres:16
+    image: postgres:16.16-bookworm
     container_name: portfolio_listmonk_db
     restart: unless-stopped
     environment:
@@ -292,7 +306,7 @@ services:
 
   # -- GlitchTip (Error Tracking) --
   glitchtip:
-    image: glitchtip/glitchtip:latest
+    image: glitchtip/glitchtip:6.2.6
     container_name: portfolio_glitchtip
     restart: unless-stopped
     ports:
@@ -311,7 +325,7 @@ services:
         condition: service_healthy
 
   glitchtip-db:
-    image: postgres:16
+    image: postgres:16.16-bookworm
     container_name: portfolio_glitchtip_db
     restart: unless-stopped
     environment:
@@ -328,7 +342,7 @@ services:
 
   # -- Documenso (Document Signing) --
   documenso:
-    image: documenso/documenso:latest
+    image: documenso/documenso:v2.23.1
     container_name: portfolio_documenso
     restart: unless-stopped
     ports:
@@ -354,7 +368,7 @@ services:
         condition: service_healthy
 
   documenso-db:
-    image: postgres:16
+    image: postgres:16.16-bookworm
     container_name: portfolio_documenso_db
     restart: unless-stopped
     environment:
@@ -371,7 +385,7 @@ services:
 
   # -- Mailpit (Email Testing / SMTP Catch-All) --
   mailpit:
-    image: axllent/mailpit:latest
+    image: axllent/mailpit:v1.35.1
     container_name: portfolio_mailpit
     restart: unless-stopped
     ports:
@@ -402,3 +416,10 @@ volumes:
     driver: local
   mailpit_data:
     driver: local
+
+networks:
+  api_edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${API_EDGE_SUBNET:-172.30.255.0/24}

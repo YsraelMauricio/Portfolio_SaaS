@@ -6,17 +6,18 @@ A full-stack platform combining a technical portfolio, blog, and an interactive 
 
 ## Stack
 
-Next.js 16 / React 19 (frontend) · Rust 1.100.1 + Axum 0.8.9 + SQLx 0.9.1 (backend) · PostgreSQL · Redis · Docker Compose. Node 26.15.1 is pinned as the current secure Active LTS. PostgreSQL 19 is the target major, but the existing PostgreSQL 16 data volume stays on its current major until a backup/restore upgrade has passed. See `docs/ARCHITECTURE.md` and `docs/PROJECT_SPEC.md` for details.
+Next.js 16 / React 19 (frontend) · Rust 1.101.0 + Axum 0.8.9 + SQLx 0.9.1 (backend) · PostgreSQL · Redis · Docker Compose. Node 26.15.1 is pinned as the current secure Active LTS. PostgreSQL 19 is the target major, but the existing PostgreSQL 16 data volume stays on its current major until a backup/restore upgrade has passed. See `docs/ARCHITECTURE.md` and `docs/PROJECT_SPEC.md` for details.
 
 ## Getting started
 
 ```bash
 git clone git@github.com:YsraelMauricio/Portfolio_SaaS.git && cd Portfolio_SaaS
 cp frontend/.env.example frontend/.env.local
+cp .env.example .env
 docker compose -f infra/docker-compose.yml up -d --build
 ```
 
-Frontend: `http://localhost:3000` · Backend API: `http://localhost:8000/api/v1` · Mailpit UI: `http://localhost:8025`.
+Frontend: `http://localhost:3000` · Backend API: `http://localhost:8000/api/v1` (development only; staging/production expose it through Nginx) · Mailpit UI: `http://localhost:8025`.
 
 Run `nvm use` in the repository to select the Node version in `.nvmrc`. Keep real secrets out of committed files; use the operator's local environment when a value is needed.
 

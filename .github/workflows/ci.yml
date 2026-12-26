@@ -4,36 +4,118 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, feat/rust-axum-migration, feat/rust-devops]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  backend:
-    name: Backend (Laravel)
+  backend-rust:
+    name: Backend (Rust, PostgreSQL ${{ matrix.postgres_version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres_version: ['16.16', '19.0']
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres_version }}-bookworm
+        env:
+          POSTGRES_USER: portfolio_saas
+          POSTGRES_PASSWORD: portfolio_saas
+          POSTGRES_DB: portfolio_saas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U portfolio_saas -d portfolio_saas"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://portfolio_saas:portfolio_saas@127.0.0.1:5432/portfolio_saas
+      TEST_DATABASE_URL: postgres://portfolio_saas:portfolio_saas@127.0.0.1:5432/portfolio_saas
+      TEST_REDIS_URL: redis://127.0.0.1:6379
+      DB_HOST: 127.0.0.1
+      DB_PORT: 5432
+      DB_DATABASE: portfolio_saas
+      DB_USERNAME: portfolio_saas
+      DB_PASSWORD: portfolio_saas
+      APP_KEY: 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ""
+      SESSION_LIFETIME_MINUTES: "120"
+      SESSION_COOKIE_SECURE: "false"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+      - name: Detect Rust backend source
+        id: rust-source
+        shell: bash
+        run: |
+          if [[ -f backend-rust/Cargo.toml ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Explain skipped Rust checks
+        if: steps.rust-source.outputs.available != 'true'
+        run: echo "Rust backend source is not present in this branch; Rust checks will run when backend-rust/Cargo.toml is added."
+
+      - name: Install Rust
+        if: steps.rust-source.outputs.available == 'true'
+        uses: dtolnay/rust-toolchain@1.101.0
         with:
-          php-version: '8.4'
-          tools: composer
+          components: clippy, rustfmt
 
-      - name: Install dependencies
-        run: cd backend && composer install --prefer-dist --no-interaction
+      - name: Cache Cargo artifacts
+        if: steps.rust-source.outputs.available == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rust -> target
 
-      - name: Prepare environment
-        run: cd backend && cp .env.example .env && php artisan key:generate
+      - name: Prepare writable test media storage
+        if: steps.rust-source.outputs.available == 'true'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/portfolio-media"
+          echo "MEDIA_ROOT=$RUNNER_TEMP/portfolio-media" >> "$GITHUB_ENV"
 
-      - name: Run linter (Pint)
-        run: cd backend && ./vendor/bin/pint --test
+      - name: Check formatting
+        if: steps.rust-source.outputs.available == 'true'
+        working-directory: backend-rust
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        if: steps.rust-source.outputs.available == 'true'
+        working-directory: backend-rust
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Run tests
-        run: cd backend && php artisan test
+        if: steps.rust-source.outputs.available == 'true'
+        working-directory: backend-rust
+        run: cargo test --locked --all-features
+
+      - name: Run isolated PostgreSQL and Redis integration test
+        if: steps.rust-source.outputs.available == 'true'
+        working-directory: backend-rust
+        run: cargo test --locked --test quote_api -- --ignored
+
+      - name: Build release binary
+        if: steps.rust-source.outputs.available == 'true'
+        working-directory: backend-rust
+        run: cargo build --release --locked --bin portfolio-saas
 
   frontend:
     name: Frontend (Next.js)
@@ -44,18 +126,147 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version-file: .nvmrc
+          cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
-        run: cd frontend && npm ci
+        working-directory: frontend
+        run: npm ci
 
       - name: Run linter
-        run: cd frontend && npm run lint
+        working-directory: frontend
+        run: npm run lint
 
       - name: Run type check
-        run: cd frontend && npx tsc --noEmit
+        working-directory: frontend
+        run: npx tsc --noEmit
 
       - name: Run build
-        run: cd frontend && npm run build
+        working-directory: frontend
+        run: npm run build -- --webpack
+
+      - name: Detect Playwright suite
+        id: playwright-suite
+        working-directory: frontend
+        shell: bash
+        run: |
+          if [[ -f playwright.config.ts ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Explain skipped browser checks
+        if: steps.playwright-suite.outputs.available != 'true'
+        run: echo "Playwright is not configured in this checkout; browser checks will run automatically when frontend/playwright.config.ts is present."
+
+      - name: Install Chromium for Playwright
+        if: steps.playwright-suite.outputs.available == 'true'
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run browser regression suite
+        if: steps.playwright-suite.outputs.available == 'true'
+        working-directory: frontend
+        run: npm run test:e2e
+
+  infrastructure:
+    name: Compose and container build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate development Compose
+        run: docker compose -f infra/docker-compose.yml config --quiet
+
+      - name: Validate staging Compose
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.staging.yml config --quiet
+
+      - name: Validate production Compose
+        env:
+          POSTGRES_PASSWORD: ci-only-not-secret
+          REDIS_PASSWORD: ci-only-not-secret
+          APP_URL: https://portfolio.example
+          UMAMI_DB_PASSWORD: ci-only-not-secret
+          UMAMI_APP_SECRET: ci-only-not-secret
+          LISTMONK_DB_PASSWORD: ci-only-not-secret
+          LISTMONK_ADMIN_USER: ci-only
+          LISTMONK_ADMIN_PASSWORD: ci-only-not-secret
+          GLITCHTIP_DB_PASSWORD: ci-only-not-secret
+          GLITCHTIP_SECRET_KEY: ci-only-not-secret
+          GLITCHTIP_DOMAIN: https://portfolio.example/errors
+          DOCUMENSO_NEXTAUTH_SECRET: ci-only-not-secret
+          DOCUMENSO_ENCRYPTION_KEY: ci-only-not-secret
+          DOCUMENSO_ENCRYPTION_SECONDARY_KEY: ci-only-not-secret
+          DOCUMENSO_DB_PASSWORD: ci-only-not-secret
+        run: docker compose -f infra/docker-compose.yml -f infra/docker-compose.production.yml config --quiet
+
+      - name: Assert trusted Nginx proxy wiring
+        env:
+          POSTGRES_PASSWORD: ci-only-not-secret
+          REDIS_PASSWORD: ci-only-not-secret
+          APP_URL: https://portfolio.example
+          UMAMI_DB_PASSWORD: ci-only-not-secret
+          UMAMI_APP_SECRET: ci-only-not-secret
+          LISTMONK_DB_PASSWORD: ci-only-not-secret
+          LISTMONK_ADMIN_USER: ci-only
+          LISTMONK_ADMIN_PASSWORD: ci-only-not-secret
+          GLITCHTIP_DB_PASSWORD: ci-only-not-secret
+          GLITCHTIP_SECRET_KEY: ci-only-not-secret
+          GLITCHTIP_DOMAIN: https://portfolio.example/errors
+          DOCUMENSO_NEXTAUTH_SECRET: ci-only-not-secret
+          DOCUMENSO_ENCRYPTION_KEY: ci-only-not-secret
+          DOCUMENSO_ENCRYPTION_SECONDARY_KEY: ci-only-not-secret
+          DOCUMENSO_DB_PASSWORD: ci-only-not-secret
+        run: |
+          python3 infra/scripts/check-compose-proxy-trust.py -f infra/docker-compose.yml
+          python3 infra/scripts/check-compose-proxy-trust.py -f infra/docker-compose.yml -f infra/docker-compose.staging.yml --production
+          python3 infra/scripts/check-compose-proxy-trust.py -f infra/docker-compose.yml -f infra/docker-compose.production.yml --production
+
+      - name: Validate Nginx configuration
+        shell: bash
+        run: |
+          docker run --rm -i \
+            --add-host frontend:127.0.0.1 \
+            --add-host backend-api:127.0.0.1 \
+            --entrypoint /bin/sh nginx:1.30.9-alpine \
+            -c 'cat > /etc/nginx/conf.d/default.conf && nginx -t' < infra/nginx/default.conf
+
+      - name: Assert Nginx cannot read private media
+        shell: bash
+        run: |
+          if grep -Eq 'alias[[:space:]]+/var/lib/portfolio/media' infra/nginx/default.conf; then
+            echo "Nginx must not serve the media root directly." >&2
+            exit 1
+          fi
+          if grep -Eq 'backend(_production)?_storage:/var/lib/portfolio/media:ro' infra/docker-compose.yml infra/docker-compose.production.yml; then
+            echo "Nginx must not mount the private media volume." >&2
+            exit 1
+          fi
+          if grep -Fq '$proxy_add_x_forwarded_for' infra/nginx/default.conf; then
+            echo "Nginx must not preserve client-supplied forwarding chains." >&2
+            exit 1
+          fi
+
+      - name: Verify synthetic PostgreSQL major-version restore
+        timeout-minutes: 10
+        run: bash infra/scripts/test-postgres-major-restore.sh
+
+      - name: Detect Rust backend source
+        id: rust-source
+        shell: bash
+        run: |
+          if [[ -f backend-rust/Cargo.toml ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Rust release image
+        if: steps.rust-source.outputs.available == 'true'
+        run: docker build --file infra/Dockerfile.backend --tag portfolio-saas-backend:ci .
+
+      - name: Explain skipped Rust image build
+        if: steps.rust-source.outputs.available != 'true'
+        run: echo "Rust backend source is not present in this branch; the image build will run when backend-rust/Cargo.toml is added."

@@ -10,6 +10,7 @@
 - **Backend quality:** `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and `cargo test --all-targets` from the Rust service directory.
 - **Frontend:** ESLint, TypeScript, Next.js production build, and Playwright end-to-end tests. Use `axe-core` in browser tests for accessibility checks.
 - **CI:** GitHub Actions runs Rust and frontend checks on every pull request. No PR merges with a failing required check.
+- **PostgreSQL matrix:** run the Rust database integration suite against disposable PostgreSQL 16.16 and 19.0 service containers. These fresh containers are compatibility checks, not permission to repoint an existing data volume.
 - **Browser matrix:** Chromium, English and Spanish, desktop and mobile layouts, light and dark themes, keyboard-only navigation, and reduced-motion preference.
 
 ---
@@ -46,7 +47,10 @@
 - Build a clean schema from versioned SQLx migrations.
 - Restore a backup into an isolated database and apply all pending migrations; compare row counts, critical constraints/indexes, account records, contract snapshots, `is_test` flags, and media references before and after.
 - Verify PostgreSQL major-version upgrade only from a tested backup/restore or supported upgrade procedure. Existing volumes must remain untouched until staging proves the cutover.
-- Validate all Compose files, then start API, worker, scheduler, frontend, PostgreSQL, Redis, nginx, and support services. Check health endpoints, WebSocket proxying, static/media downloads, logs, and shutdown behavior.
+- Keep the existing Compose `postgres_data` volume on PostgreSQL 16.16 until the isolated backup/restore comparison and staging cutover both pass. PostgreSQL 18+ official images use `/var/lib/postgresql/<major>/docker` under the `/var/lib/postgresql` volume, so any target-19 volume must be designed for that layout rather than reusing the old 16 data path ([official image notes](https://hub.docker.com/_/postgres)).
+- CI runs `infra/scripts/test-postgres-major-restore.sh`: it creates a synthetic PostgreSQL 16.16 fixture, dumps it with the PG16 client, restores it with the PG19 client, and checks row counts, named constraints, a signed contract snapshot, `is_test` flags, and contract/payment media references. This is a major-version compatibility rehearsal; it does not prove restoration of the user's live legacy backup or staging cutover.
+- Validate all Compose files and run `nginx -t` against the pinned Nginx image. Assert Nginx has no direct alias or mount for the media root; public blog/portfolio images pass through the Axum collection-checked API route.
+- Then start API, worker, scheduler, frontend, PostgreSQL, Redis, nginx, and support services on an isolated test stack. Check health endpoints, WebSocket proxying, media authorization, logs, and shutdown behavior.
 
 ---
 
