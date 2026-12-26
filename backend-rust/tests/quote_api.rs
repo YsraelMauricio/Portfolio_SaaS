@@ -986,7 +986,32 @@ async fn quote_and_cookie_auth_preserve_legacy_schema_and_limits() {
         (1..=600).contains(&ttl),
         "2FA lockout expires within ten minutes"
     );
-    let (status, verified) = response_json(&router, verification_request(&valid_code)).await;
+    let (status, _) = response_json(&router, verification_request(&valid_code)).await;
+    assert_eq!(status, axum::http::StatusCode::TOO_MANY_REQUESTS);
+    let remaining: i64 = redis::cmd("EXISTS")
+        .arg(&totp_rate_key)
+        .query_async(&mut redis_connection)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 1, "a valid code cannot clear an active lockout");
+
+    let _: i64 = redis::cmd("EXPIRE")
+        .arg(&totp_rate_key)
+        .arg(1)
+        .query_async(&mut redis_connection)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let remaining: i64 = redis::cmd("EXISTS")
+        .arg(&totp_rate_key)
+        .query_async(&mut redis_connection)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0, "the lockout expires with its Redis key");
+
+    let valid_code_after_expiry = totp.generate_current().to_string();
+    let (status, verified) =
+        response_json(&router, verification_request(&valid_code_after_expiry)).await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert!(verified["data"]["message"].is_string());
     let remaining: i64 = redis::cmd("EXISTS")

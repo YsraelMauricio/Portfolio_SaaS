@@ -303,6 +303,7 @@ pub(crate) async fn verify_two_factor(
     let session = authenticated_session(&state, &headers).await?;
     verify_session_csrf(&headers, &session)?;
     require_admin_identity(&state, session.user_id).await?;
+    ensure_totp_not_locked(&state, session.user_id).await?;
     let Json(request) = request
         .map_err(|_| ApiError::BadRequest("The 2FA verification request is invalid.".into()))?;
     if request.code.len() != 6 || !request.code.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -327,32 +328,15 @@ pub(crate) async fn verify_two_factor(
         .build()
         .map_err(|_| ApiError::Unavailable("TOTP setup is unavailable"))?;
     if totp.check_current(&request.code).is_none() {
-        let mut connection = state
-            .redis
-            .clone()
-            .ok_or(ApiError::Unavailable("2FA rate limiter is not configured"))?;
-        let count: i64 = Script::new(
-            "local count = redis.call('INCR', KEYS[1]); \
-             if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; \
-             return count",
-        )
-        .key(format!("rate:auth:2fa:verify:{}", session.user_id))
-        .arg(TOTP_FAILURE_WINDOW_SECONDS)
-        .invoke_async(&mut connection)
-        .await
-        .map_err(|_| ApiError::Unavailable("2FA rate limiter is unavailable"))?;
+        let count = record_totp_failure(&state, session.user_id).await?;
         if count >= TOTP_FAILURE_LIMIT {
             return Err(ApiError::TooManyRequests);
         }
         return Err(ApiError::BadRequest("The provided code is invalid.".into()));
     }
 
-    if let Some(mut connection) = state.redis.clone() {
-        let _: i64 = redis::cmd("DEL")
-            .arg(format!("rate:auth:2fa:verify:{}", session.user_id))
-            .query_async(&mut connection)
-            .await
-            .map_err(|_| ApiError::Unavailable("2FA rate limiter is unavailable"))?;
+    if !clear_totp_failures_if_unlocked(&state, session.user_id).await? {
+        return Err(ApiError::TooManyRequests);
     }
 
     let mut tx = state.db.begin().await?;
@@ -374,6 +358,62 @@ pub(crate) async fn verify_two_factor(
     Ok(Json(
         json!({"data": {"message": "2FA has been enabled successfully."}}),
     ))
+}
+
+async fn ensure_totp_not_locked(state: &AppState, user_id: i64) -> Result<(), ApiError> {
+    let mut connection = state
+        .redis
+        .clone()
+        .ok_or(ApiError::Unavailable("2FA rate limiter is not configured"))?;
+    let count: i64 = Script::new("return tonumber(redis.call('GET', KEYS[1]) or '0')")
+        .key(totp_failure_key(user_id))
+        .invoke_async(&mut connection)
+        .await
+        .map_err(|_| ApiError::Unavailable("2FA rate limiter is unavailable"))?;
+    if count >= TOTP_FAILURE_LIMIT {
+        return Err(ApiError::TooManyRequests);
+    }
+    Ok(())
+}
+
+async fn record_totp_failure(state: &AppState, user_id: i64) -> Result<i64, ApiError> {
+    let mut connection = state
+        .redis
+        .clone()
+        .ok_or(ApiError::Unavailable("2FA rate limiter is not configured"))?;
+    Script::new(
+        "local count = redis.call('INCR', KEYS[1]); \
+         if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; \
+         return count",
+    )
+    .key(totp_failure_key(user_id))
+    .arg(TOTP_FAILURE_WINDOW_SECONDS)
+    .invoke_async(&mut connection)
+    .await
+    .map_err(|_| ApiError::Unavailable("2FA rate limiter is unavailable"))
+}
+
+async fn clear_totp_failures_if_unlocked(state: &AppState, user_id: i64) -> Result<bool, ApiError> {
+    let mut connection = state
+        .redis
+        .clone()
+        .ok_or(ApiError::Unavailable("2FA rate limiter is not configured"))?;
+    let cleared: i64 = Script::new(
+        "local count = tonumber(redis.call('GET', KEYS[1]) or '0'); \
+         if count >= tonumber(ARGV[1]) then return 0 end; \
+         redis.call('DEL', KEYS[1]); \
+         return 1",
+    )
+    .key(totp_failure_key(user_id))
+    .arg(TOTP_FAILURE_LIMIT)
+    .invoke_async(&mut connection)
+    .await
+    .map_err(|_| ApiError::Unavailable("2FA rate limiter is unavailable"))?;
+    Ok(cleared == 1)
+}
+
+fn totp_failure_key(user_id: i64) -> String {
+    format!("rate:auth:2fa:verify:{user_id}")
 }
 
 async fn require_admin_identity(state: &AppState, user_id: i64) -> Result<(), ApiError> {
